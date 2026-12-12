@@ -1,0 +1,159 @@
+const html = `
+<div class="yd-head">
+  <div><strong>故事导演</strong><span data-d="room"></span></div>
+  <button data-d="close" class="yd-icon" type="button" title="收起（不停止连跑）" aria-label="收起">×</button>
+</div>
+<nav aria-label="导演功能">
+  <button data-tab="talk">商量剧情</button>
+  <button data-tab="run">编排与代写</button>
+  <button data-tab="setup">连接与预设</button>
+</nav>
+<div data-d="status" class="yd-status" role="status" aria-live="polite"></div>
+<main class="yd-page" data-page="talk">
+  <div data-d="thread" class="yd-thread" role="log"></div>
+  <div class="yd-row yd-wrap">
+    <button data-d="plan" data-work>提炼为大纲</button>
+    <button data-d="use" data-work>采用上一条</button>
+    <span class="yd-spacer"></span>
+    <button data-d="clear" class="yd-text" data-work>清空讨论</button>
+  </div>
+  <label class="yd-sr" for="yd-note">给导演的消息</label>
+  <textarea id="yd-note" data-d="note" rows="3" placeholder="和导演聊整段走向、关键节点和不想发生的事……"></textarea>
+  <div class="yd-row">
+    <small>仅导演可见，不会发到主聊天。</small>
+    <span class="yd-spacer"></span>
+    <button data-d="ask" class="yd-action" data-work>发给导演</button>
+  </div>
+</main>
+<main class="yd-page" data-page="run" hidden>
+  <details data-d="outline" class="yd-outline" open>
+    <summary>剧情大纲与要求</summary>
+    <div class="yd-stack">
+      <label>长线大纲<textarea data-d="direction" rows="4" placeholder="从哪里开始，想经历哪些变化，最后走到哪一步？可直接填写或从私聊提炼。"></textarea></label>
+      <label>额外要求（可选）<textarea data-d="requirements" rows="2" placeholder="例如：前 3 轮只试探，最后才拿出信。别替对方回答。"></textarea></label>
+      <div class="yd-grid">
+        <label>代写谁<input data-d="actor" maxlength="80" placeholder="当前玩家"></label>
+        <label>总轮数（1–50）<input data-d="rounds" type="number" min="1" max="50" value="10"></label>
+      </div>
+      <div class="yd-row yd-wrap">
+        <button data-d="arrange" class="yd-action" data-work>生成逐轮计划</button>
+        <small data-d="arrangeInfo">先排好每轮的目标和候选消息，不会发送。</small>
+      </div>
+    </div>
+  </details>
+  <div data-d="boardBar" class="yd-row yd-wrap" hidden>
+    <strong data-d="progress" class="yd-grow"></strong>
+    <button data-d="resetPlan" data-work class="yd-text">清除计划</button>
+  </div>
+  <div data-d="notice" class="yd-notice" hidden></div>
+  <button data-d="reconcile" data-work hidden>核对上次发送并更新进度</button>
+  <details class="yd-manual" data-d="manual">
+    <summary data-d="manualLabel">手写下一条（可选）</summary>
+    <textarea data-d="draft" aria-label="下一条实发稿" maxlength="800" rows="3" placeholder="这里有文字时，下一轮按原文发送。留空让导演根据最新正文改写。"></textarea>
+  </details>
+  <div class="yd-row yd-wrap">
+    <button data-d="preview" data-work>预览一条</button>
+    <button data-d="once" data-work>只跑 1 轮</button>
+    <button data-d="start" class="yd-action" data-work>开始连跑</button>
+  </div>
+  <small data-d="runInfo">不生成计划也可直接代写。每轮发一条玩家消息，读完角色回复再继续。</small>
+  <div class="yd-recent" data-d="recent" hidden></div>
+  <div data-d="board" class="yd-board" hidden></div>
+</main>
+<main class="yd-page" data-page="setup" hidden>
+  <label>导演连接<select data-d="mode"></select></label>
+  <div data-d="custom" class="yd-stack">
+    <label>API 地址<input data-d="url" type="url" spellcheck="false" placeholder="https://example.com/v1"></label>
+    <div class="yd-field">
+      <label for="yd-key">API 密钥</label>
+      <div class="yd-row"><input id="yd-key" data-d="key" type="password" autocomplete="new-password" placeholder="无需密钥时留空">
+      <button data-d="forget" data-work hidden>忘记密钥</button></div>
+      <small data-d="keyInfo"></small>
+    </div>
+    <div class="yd-field">
+      <label data-d="modelLabel" for="yd-model-list">模型 ID</label>
+      <div class="yd-row">
+        <select id="yd-model-list" data-d="models" aria-label="可选模型"></select>
+        <button data-d="fetch" data-work>拉取模型</button>
+      </div>
+      <input id="yd-manual-model" data-d="model" aria-label="手动填写模型 ID" spellcheck="false" placeholder="也可以手动输入模型 ID">
+      <small data-d="count"></small>
+    </div>
+  </div>
+  <details class="yd-outline">
+    <summary>导演预设 · <span data-d="ruleName">长线导演</span></summary>
+    <div class="yd-stack">
+      <label>编辑部分<select data-d="rulePart"></select></label>
+      <textarea rows="7" data-d="ruleText" aria-label="导演预设内容"></textarea>
+      <div class="yd-row yd-wrap">
+        <button data-d="restoreRule" data-work>恢复本段默认</button>
+        <button data-d="saveRules" data-work>保存导演预设</button>
+      </div>
+      <small>对所有聊天生效。留空使用内置规则。消息交稿格式由插件处理。</small>
+    </div>
+  </details>
+  <label>叠加酒馆预设（可选）<select data-d="preset"></select></label>
+  <small data-d="presetInfo"></small>
+  <div class="yd-grid">
+    <label>读取最近几条<input type="number" data-d="depth" min="1" max="12" value="6"></label>
+    <label>输出上限（tokens）<input type="number" data-d="tokens" min="256" max="32768" value="4096"></label>
+  </div>
+  <label class="yd-check"><input type="checkbox" data-d="defaults">使用接口默认采样参数</label>
+  <div class="yd-row yd-wrap">
+    <button data-d="test" data-work>测试连接</button>
+    <button data-d="save" class="yd-action" data-work>保存并去讨论</button>
+  </div>
+</main>
+<footer data-d="footer" hidden>
+  <div class="yd-grow"><div class="yd-row"><span data-d="step"></span><span data-d="elapsed"></span></div><progress data-d="meter" max="1" value="0"></progress></div>
+  <button data-d="stop" class="yd-stop">暂停</button>
+</footer>`;
+
+export function mountPanel() {
+    const root = document.createElement('section');
+    root.id = 'yd-story-director';
+    root.hidden = true;
+    root.setAttribute('role','region');
+    root.setAttribute('aria-label','故事导演');
+    root.innerHTML = html;
+    const mini = document.createElement('div');
+    mini.id = 'yd-director-live';
+    mini.hidden = true;
+    mini.innerHTML = '<button data-d="show" title="打开故事导演"></button><button data-d="pause" class="yd-stop">暂停</button>';
+    document.body.append(root, mini);
+
+    const el = Object.fromEntries([root,mini].flatMap(node => Array.from(node.querySelectorAll('[data-d]')).map(c=>[c.dataset.d,c])));
+    function tab(value) {
+        for (const b of root.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(b.dataset.tab===value));
+        for (const p of root.querySelectorAll('[data-page]')) p.hidden = p.dataset.page!==value;
+        if (value==='talk') el.thread.scrollTop = el.thread.scrollHeight;
+    }
+    for (const button of root.querySelectorAll('[data-tab]')) button.onclick = () => tab(button.dataset.tab);
+    const hide = () => { root.hidden = true; mini.hidden = el.footer.hidden; };
+    el.close.onclick = hide;
+    root.addEventListener('keydown', e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); hide(); }
+    });
+    root.addEventListener('keyup', e=>e.stopPropagation());
+    const menu = document.createElement('div');
+    menu.className = 'list-group-item flex-container flexGap5 interactable';
+    menu.innerHTML = '<i class="fa-solid fa-clapperboard fa-fw" aria-hidden="true"></i><span>故事导演</span>';
+    menu.tabIndex=0; menu.setAttribute('role','button');
+    menu.onkeydown = e=>{ if (e.key==='Enter'||e.key===' ') { e.preventDefault(); menu.click(); } };
+    const settings = document.createElement('button');
+    settings.type='button'; settings.className='menu_button menu_button_icon'; settings.textContent='打开故事导演';
+    function addEntry() {
+        const m = document.getElementById('extensionsMenu');
+        const s = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+        if (m && !menu.isConnected) m.prepend(menu);
+        if (s && !settings.isConnected) s.prepend(settings);
+        return Boolean(m && s);
+    }
+    if (!addEntry()) {
+        const watcher = new MutationObserver(()=>{ if(addEntry()) watcher.disconnect(); });
+        watcher.observe(document.body,{subtree:true,childList:true});
+        setTimeout(()=>watcher.disconnect(),30000);
+    }
+    return { root, mini, el, menu, settings, tab };
+}

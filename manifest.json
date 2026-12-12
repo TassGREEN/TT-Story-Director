@@ -1,0 +1,11 @@
+{
+  "display_name": "故事导演 · 长线编排与代写",
+  "version": "1.2.0",
+  "author": "砚初",
+  "description": "私聊定大纲，按轮数生成可编辑的逐轮计划，随角色回应动态代写。内置长线导演预设，可叠加酒馆预设。",
+  "loading_order": 194,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css"
+}

@@ -1,0 +1,21 @@
+import * as tt from '/script.js';
+import * as openai from '/scripts/openai.js';
+import { boot } from './app.js';
+
+if (window.top === window && !document.getElementById('yd-story-director')) {
+    const context = () => globalThis.SillyTavern.getContext();
+    const input = () => document.getElementById('send_textarea');
+    const host = {
+        context, input, events:context().eventSource, types:context().eventTypes,
+        busy: () => Boolean(tt.isGenerating?.() || tt.is_send_press || tt.canSubmitAgentGuidance?.('x') ||
+            document.body.dataset.generating === 'true'),
+        attached: () => Boolean(document.getElementById('file_form_input')?.files?.length),
+        blocked: () => Boolean(input()?.disabled || input()?.readOnly ||
+            document.querySelector('dialog[open], .mes_edit_textarea, #send_but[disabled]') ||
+            !tt.sendTextareaMessage || !tt.waitForGenerationIdle),
+        notifyInput: el => el.dispatchEvent(new Event('input',{bubbles:true})),
+        send: () => tt.sendTextareaMessage(),
+        idle: () => tt.waitForGenerationIdle(),
+    };
+    boot(host,openai.createGenerationParameters);
+}
