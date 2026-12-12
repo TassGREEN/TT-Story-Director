@@ -50,13 +50,24 @@ export function checkPlan(plan,opts) {
     }
 }
 
+export function batchSize(tokens) {
+    return Math.max(1,Math.min(12,Math.floor(tokens/340)));
+}
+
 // Build off-screen. A cancelled or malformed batch never replaces an approved plan.
-export async function arrange(prior,opts,tokens,produce,signal) {
+export async function arrange(prior,opts,tokens,produce,signal,initial=null) {
     const done=prior?.done ?? 0;
     if (!opts.direction.trim()) throw Error('请先填写大纲，或从私聊提炼大纲。');
     if (opts.rounds<=done) throw Error('总轮数必须大于已完成轮数。也可以新建计划。');
     const steps=prior ? prior.steps.slice(0,done) : [];
-    const batch=Math.max(1,Math.min(12,Math.floor(tokens/340)));
+    const batch=batchSize(tokens);
+    if (initial!==null) {
+        // Cover the initial batch in the private reply itself. Never silently retry a short reply.
+        signal.throwIfAborted();
+        const end=Math.min(opts.rounds,done+batch);
+        const last=initial.length===opts.rounds-done ? opts.rounds : end;
+        steps.push(...checkSteps(initial,done+1,last));
+    }
     while (steps.length<opts.rounds) {
         signal.throwIfAborted();
         const first=steps.length+1;

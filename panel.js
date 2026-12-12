@@ -11,16 +11,25 @@ const html = `
 <div data-d="status" class="yd-status" role="status" aria-live="polite"></div>
 <main class="yd-page" data-page="talk">
   <div data-d="thread" class="yd-thread" role="log"></div>
-  <div class="yd-row yd-wrap">
-    <button data-d="plan" data-work>提炼为大纲</button>
-    <button data-d="use" data-work>采用上一条</button>
-    <span class="yd-spacer"></span>
-    <button data-d="clear" class="yd-text" data-work>清空讨论</button>
+  <div data-d="talkOffer" class="yd-row yd-wrap" hidden>
+    <button data-d="review" data-work>查看待定方案</button>
+    <small>未采用，仍可接着改。</small>
   </div>
+  <section data-d="active" class="yd-active" hidden>
+    <details data-d="activeDetails">
+      <summary data-d="activeLabel"></summary>
+      <div data-d="activeBody" class="yd-preview"></div>
+    </details>
+    <div data-d="quickRun" class="yd-row yd-wrap" hidden>
+      <button data-d="quickOnce" data-work>只跑 1 轮</button>
+      <button data-d="quickStart" data-work>按计划连跑</button>
+    </div>
+    <small data-d="talkHint" hidden></small>
+  </section>
   <label class="yd-sr" for="yd-note">给导演的消息</label>
-  <textarea id="yd-note" data-d="note" rows="3" placeholder="和导演聊整段走向、关键节点和不想发生的事……"></textarea>
+  <textarea id="yd-note" data-d="note" rows="3" placeholder="例：用六轮写完这段，最后才拿出信。直接帮我排好每轮候选。"></textarea>
   <div class="yd-row">
-    <small>仅导演可见，不会发到主聊天。</small>
+    <button data-d="clear" data-work class="yd-text">清空讨论</button>
     <span class="yd-spacer"></span>
     <button data-d="ask" class="yd-action" data-work>发给导演</button>
   </div>
@@ -29,6 +38,13 @@ const html = `
   <details data-d="outline" class="yd-outline" open>
     <summary>剧情大纲与要求</summary>
     <div class="yd-stack">
+      <details class="yd-tools">
+        <summary>从私聊导入（可选）</summary>
+        <div class="yd-row yd-wrap">
+          <button data-d="plan" data-work>提炼大纲 · 1 次请求</button>
+          <button data-d="use" data-work>复制上条 · 本地</button>
+        </div>
+      </details>
       <label>长线大纲<textarea data-d="direction" rows="4" placeholder="从哪里开始，想经历哪些变化，最后走到哪一步？可直接填写或从私聊提炼。"></textarea></label>
       <label>额外要求（可选）<textarea data-d="requirements" rows="2" placeholder="例如：前 3 轮只试探，最后才拿出信。别替对方回答。"></textarea></label>
       <div class="yd-grid">
@@ -107,7 +123,23 @@ const html = `
 <footer data-d="footer" hidden>
   <div class="yd-grow"><div class="yd-row"><span data-d="step"></span><span data-d="elapsed"></span></div><progress data-d="meter" max="1" value="0"></progress></div>
   <button data-d="stop" class="yd-stop">暂停</button>
-</footer>`;
+</footer>
+<dialog data-d="proposal" aria-labelledby="yd-confirm-title" class="yd-confirm">
+  <div class="yd-confirm-head">
+    <strong id="yd-confirm-title" data-d="offerTitle">采用这份方案？</strong>
+    <small data-d="offerInfo"></small>
+  </div>
+  <div data-d="offerBody" class="yd-preview"></div>
+  <div class="yd-confirm-foot">
+    <small data-d="offerCost"></small>
+    <div class="yd-row yd-wrap">
+      <button data-d="reject" class="yd-text">不采用</button>
+      <span class="yd-spacer"></span>
+      <button data-d="later" autofocus>继续商量</button>
+      <button data-d="accept" class="yd-action">采用</button>
+    </div>
+  </div>
+</dialog>`;
 
 export function mountPanel() {
     const root = document.createElement('section');
@@ -133,7 +165,7 @@ export function mountPanel() {
     el.close.onclick = hide;
     root.addEventListener('keydown', e => {
         e.stopPropagation();
-        if (e.key === 'Escape') { e.preventDefault(); hide(); }
+        if (e.key === 'Escape') { e.preventDefault(); if (el.proposal.open) el.later.click(); else hide(); }
     });
     root.addEventListener('keyup', e=>e.stopPropagation());
     const menu = document.createElement('div');

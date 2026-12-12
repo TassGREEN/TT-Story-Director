@@ -4,8 +4,9 @@ import { inventory, compilePreset, getPreset } from './preset.js';
 import { loadModels, complete, baseUrl } from './api.js';
 import { putKey, forgetKey } from './vault.js';
 import { makeMessages, parseOutput } from './prompt.js';
-import { arrange, checkPlan, excerpt, outlineContext, signature, turnContext } from './outline.js';
-import { presetEditor, renderSteps } from './views.js';
+import { brief, pendingContext, discussContext, propose } from './dialogue.js';
+import { arrange, batchSize, checkPlan, excerpt, signature, turnContext } from './outline.js';
+import { presetEditor, renderSteps, showOffer, showSummary } from './views.js';
 import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 
 const ns = 'yanDirector:v1:';
@@ -67,7 +68,8 @@ export function boot(host, buildParams) {
         el.fetch.textContent=models.length?'刷新列表':'拉取模型';
     }
     let room='', messages=[], job=null, anchor='', clearUntil=0;
-    let plan=null, resetUntil=0;
+    let plan=null, resetUntil=0, offer=null, agreedRounds=null;
+    const spec=()=>brief(settings(false),agreedRounds);
     const fields=['note','actor','direction','requirements','rounds','draft'];
     const editor=presetEditor(el,load('rules',{}),save,info);
     function info(text,error=false) {
@@ -83,7 +85,7 @@ export function boot(host, buildParams) {
     }
     function remember(strict=false) {
         if (!room) return;
-        save(room,{messages:messages.slice(-80), anchor,plan,
+        save(room,{messages:messages.slice(-80), anchor,plan,agreedRounds,offer,
             ...Object.fromEntries(fields.map(name=>[name,el[name].value]))},strict);
     }
     function refreshPlan() {
@@ -102,12 +104,23 @@ export function boot(host, buildParams) {
         el.notice.hidden=!el.notice.textContent;
         el.start.textContent=plan?'按计划连跑':'直接连跑';
         if (plan && plan.done && !finished) el.start.textContent='续跑 '+(plan.steps.length-plan.done)+' 轮';
+        el.talkOffer.hidden=!offer;
+        el.active.hidden=!(plan || agreedRounds || el.direction.value.trim() || el.requirements.value.trim());
+        const ready=plan && !changed && !finished && !plan.pending;
+        el.activeLabel.textContent=plan && !changed?'当前计划 · '+plan.done+' / '+plan.steps.length+' 轮'
+            :'当前大纲 · '+(agreedRounds?agreedRounds+' 轮':'轮数待定');
+        el.quickRun.hidden=!ready || Boolean(offer) || Boolean(el.draft.value.trim());
+        el.quickStart.textContent=plan?.done?'续跑 '+(plan.steps.length-plan.done)+' 轮':'开始连跑';
+        el.talkHint.textContent=el.notice.textContent || (ready?'':'可直接说“按这个排好候选”。');
+        if (el.draft.value.trim() && ready) el.talkHint.textContent='下一条按现有实发稿发送，请先到「编排与代写」核对。';
+        el.talkHint.hidden=!el.talkHint.textContent;
+        if (el.activeDetails.open) showSummary(el.activeBody,spec(),changed?null:plan);
         el.runInfo.textContent=plan?'每轮根据大纲、候选和最新回复调整实发内容。暂停后可修改未发轮次。'
             :'未分轮时直接按大纲代写。每轮发一条，等角色回完再继续。';
     }
     function drawPlan() {
         refreshPlan();
-        renderSteps(el.board,plan,()=>{invalidatePreview();remember();refreshPlan();},Boolean(job));
+        renderSteps(el.board,plan,()=>{dropOffer();invalidatePreview();remember();refreshPlan();},Boolean(job));
     }
     function invalidatePreview() {
         if (anchor) {el.draft.value='';anchor='';el.manual.open=false;}
@@ -117,13 +130,13 @@ export function boot(host, buildParams) {
         if (!messages.length) {
             const empty=document.createElement('div');
             empty.className='yd-empty';
-            empty.textContent='先聊聊这段故事。你可以让导演读当前正文，讨论人物想法，再把商量好的方向交给它。';
+            empty.textContent='和导演私下聊大纲、轮数和台词。说“就这样排吧”，就能预览整段候选。采用后由你点开始。';
             content.append(empty);
         }
         for (const turn of messages) {
             const entry=document.createElement('div'), who=document.createElement('strong');
             entry.className='yd-entry'; entry.dataset.side=turn.role;
-            who.textContent=turn.role==='user'?'你':'导演';
+            who.textContent=turn.role==='user'?'你':'导演'+(turn.decision?' · '+turn.decision:'');
             entry.append(who,document.createTextNode(turn.text));
             content.append(entry);
         }
@@ -175,7 +188,11 @@ export function boot(host, buildParams) {
         messages=Array.isArray(data.messages)?data.messages:[];
         for (const name of fields) el[name].value=data[name]??'';
         anchor=data.anchor||'';
+        if (el.proposal.open) el.proposal.close();
         plan=Array.isArray(data.plan?.steps) ? data.plan : null;
+        agreedRounds=data.agreedRounds??plan?.steps.length??null;
+        offer=data.offer??null;
+        el.activeDetails.open=false;
         resetUntil=0;
         el.outline.open=!plan;
         el.manual.open=Boolean(el.draft.value.trim());
@@ -223,7 +240,7 @@ export function boot(host, buildParams) {
         roomChanged();
         if (needsChat && !room) { info('请先打开目标单聊。',true);return; }
         const aborter=new AbortController();
-        const current=job={aborter,room,done:0,inChat:false,running};
+        const current=job={aborter,room,done:0,inChat:false,running,calls:0};
         lock(true); status(label);
         el.stop.textContent=el.pause.textContent=running?'暂停':'取消';
         const since=Date.now();
@@ -241,6 +258,8 @@ export function boot(host, buildParams) {
             const title=el.status.textContent;
             const isError=el.status.dataset.error==='true';
             job=null; lock(false);refreshPlan();
+            if (current.review && !aborter.signal.aborted && room===current.room && !root.hidden && offer)
+                showOffer(el,offer,spec(),plan);
             if (root.hidden && current.room===room && !aborter.signal.aborted)
                 globalThis.toastr?.[isError?'warning':'info']?.(title,'故事导演',{escapeHtml:true});
         }
@@ -257,8 +276,9 @@ export function boot(host, buildParams) {
             const template=compilePreset(context,getPreset(context,config.preset),rows,opts.actor);
             if (template.skipped) el.presetInfo.textContent='本次跳过 '+template.skipped+' 个脚本块，保留其余已启用的提示词。';
             if (!stage && plan && (kind==='discuss' || kind==='plan'))
-                stage=outlineContext(plan.steps,plan.done,plan.steps.length);
+                stage=discussContext(plan);
             const prompt=makeMessages(kind,opts,rows,discussion,template,stage);
+            if (job) job.calls++;
             const raw=await complete(context,config,prompt,template.sample,signal,buildParams);
             signal.throwIfAborted();
             if (opts.key!==chatKey(ctx())) throw Error('聊天已切换，结果未写入。');
@@ -311,7 +331,27 @@ export function boot(host, buildParams) {
         return '导演模型已返回文本，连接正常。';
     },{needsChat:false});
 
+    el.activeDetails.ontoggle=()=>{
+        if (el.activeDetails.open) refreshPlan();
+    };
+    function decision(label) {
+        const msg=messages.findLast(m=>m.role==='assistant' && m.decision==='待确认');
+        if (msg) msg.decision=label;
+    }
+    function dropOffer(label='已失效') {
+        if (offer) {
+            decision(label);
+            offer=null;
+            if (el.proposal.open) el.proposal.close();
+            renderThread();
+        }
+    }
     for (const name of fields) el[name].oninput=()=>{
+        if (name==='rounds') {
+            const value=Number(el.rounds.value);
+            agreedRounds=Number.isInteger(value) && value>0 && value<=50 ? value : null;
+        }
+        if (!['note','draft'].includes(name)) dropOffer();
         if (name==='draft') anchor='';
         else if (name!=='note') invalidatePreview();
         if (name!=='note') refreshPlan();
@@ -323,9 +363,10 @@ export function boot(host, buildParams) {
             info('5 秒内再点一次可清空本聊天的导演讨论。不会删除主聊天或方向。');
             return;
         }
-        messages=[];clearUntil=0;renderThread();remember();info('本聊天的导演讨论已清空。');
+        messages=[];offer=null;clearUntil=0;renderThread();refreshPlan();remember();info('本聊天的导演讨论已清空。');
     };
     function adopt(text) {
+        dropOffer();
         el.direction.value=text;
         el.outline.open=true;
         invalidatePreview();refreshPlan();
@@ -336,42 +377,137 @@ export function boot(host, buildParams) {
         const last=messages.findLast(m=>m.role==='assistant');
         if (last) adopt(last.text); else info('请先和导演聊聊。');
     };
-    el.ask.onclick=()=>work('导演正在读正文、回复你', async signal=>{
-        const note=el.note.value.trim();
-        if (!note) throw Error('先写下想跟导演商量的事。');
-        const config=connection();
-        const state=await read(config.depth);
-        if (state.busy) throw Error('请等当前回复完成再讨论。');
-        const line={role:'user',text:note};
-        const thread=[...messages,line];
-        el.note.value='';
-        messages=thread;
-        renderThread(); remember();
+    async function ensureUnchanged(before,depth,signal) {
+        signal.throwIfAborted();
+        const after=await read(depth);
+        signal.throwIfAborted();
+        if (after.busy || previewKey(before)!==previewKey(after) ||
+            JSON.stringify(before.messages)!==JSON.stringify(after.messages))
+            throw Error('讨论或编排期间正文有变化，请重新确认。');
+    }
+
+    async function buildPlan(prior,opts,cfg,before,signal,seed=null) {
+        if (before.busy || before.last==='user') throw Error('请先等角色回完，再生成计划。');
+        const writer=makeWriter(cfg,opts);
+        return arrange(prior,opts,cfg.tokens,async stage=>{
+            status('第 '+(job.calls+1)+' 次请求 · 编排 '+stage.起始轮+'–'+stage.结束轮+' / '+opts.rounds+' 轮',
+                stage.起始轮-1,opts.rounds);
+            const steps=await writer('schedule',before.messages,signal,[],stage);
+            await ensureUnchanged(before,opts.depth,signal);
+            return steps;
+        },signal,seed);
+    }
+
+    function showReview() {
+        if (!job && offer) showOffer(el,offer,spec(),plan);
+    }
+    el.review.onclick=showReview;
+    el.later.onclick=()=>{
+        el.proposal.close();
+        tab('talk');
+        info('暂不应用。可直接告诉导演要改哪里，也能重新打开待定方案。');
+        el.note.focus();
+    };
+    el.proposal.oncancel=e=>{e.preventDefault();el.later.click();};
+    el.reject.onclick=()=>{
+        dropOffer('未采用');
+        remember();refreshPlan();tab('talk');
+        info('已放弃这份提议，原设定和计划不变。');
+        el.note.focus();
+    };
+    el.accept.onclick=async()=>{
+        const item=offer;
+        if (!item || job || el.accept.disabled) return;
+        el.accept.disabled=true;
         try {
-            const text=await makeWriter(config,settings())('discuss',state.messages,signal,thread);
-            signal.throwIfAborted();
-            messages=[...thread,{role:'assistant',text}].slice(-80);
-            renderThread(); remember();
-            return '导演已回复。可继续商量，或提炼为大纲。';
-        } catch (e) {
-            if (room===state.key && messages===thread) {
-                messages=thread.slice(0,-1); el.note.value=note; renderThread(); remember();
+            const current=await read(1);
+            if (offer!==item || current.key!==room) return;
+            if (current.busy || previewKey(current)!==item.anchor) {
+                dropOffer();refreshPlan();remember();
+                info('主聊天已变化，未采用旧提议。请让导演按最新正文重排。',true);
+                return;
             }
-            throw e;
-        }
-    });
+            const previous={plan,offer,anchor,agreedRounds,messages};
+            const values=Object.fromEntries(fields.map(name=>[name,el[name].value]));
+            const next=item.spec;
+            el.actor.value=next.actor;el.direction.value=next.direction;el.requirements.value=next.requirements;
+            agreedRounds=next.rounds;
+            if (agreedRounds) el.rounds.value=String(agreedRounds);
+            if (item.plan) plan=item.plan;
+            invalidatePreview();
+            offer=null;
+            messages=messages.map(m=>m.decision==='待确认'?{...m,decision:'已采用'}:m);
+            try {remember(true);} catch(e) {
+                ({plan,offer,anchor,agreedRounds,messages}=previous);
+                for (const name of fields) el[name].value=values[name];
+                throw e;
+            }
+            el.proposal.close();
+            el.outline.open=!item.plan;
+            resetUntil=0;renderThread();drawPlan();tab('talk');
+            info(item.plan?'计划已采用，尚未发送。可继续聊或点下方开始。':'设定已采用。可以继续聊，或说“按这个排好每轮候选”。');
+            el.note.focus();
+        } catch(e) {
+            el.proposal.close();
+            info(e.message,true);
+        } finally {el.accept.disabled=false;}
+    };
+    function converse(extract=false) {
+        return work(extract?'整理已讨论的大纲':'导演正在回复 · 第 1 次请求',async (signal,current)=>{
+            const note=el.note.value.trim();
+            if (extract && !messages.some(m=>m.role==='assistant')) throw Error('请先和导演交流，再提炼大纲。');
+            if (!extract && !note) throw Error('先写下想和导演商量的事。');
+            const config=connection();
+            const state=await read(config.depth);
+            signal.throwIfAborted();
+            if (state.busy) throw Error('请等当前回复完成再讨论。');
+            if (offer && offer.anchor!==previewKey(state)) {
+                dropOffer();remember();refreshPlan();
+            }
+            const oldMessages=messages;
+            const oldOffer=offer;
+            const thread=extract?messages:[...messages,{role:'user',text:note}];
+            if (!extract) {el.note.value='';messages=thread;renderThread();}
+            const prior=plan && plan.done<plan.steps.length?plan:null;
+            try {
+                const options={...settings(),agreedRounds,batch:batchSize(config.tokens),
+                    startRound:(prior?.done??0)+1,proposal:pendingContext(offer)};
+                const answer=await makeWriter(config,options)(extract?'plan':'discuss',state.messages,signal,thread);
+                signal.throwIfAborted();
+                if (answer.action!=='chat') await ensureUnchanged(state,config.depth,signal);
+                const proposed=await propose(answer,spec(),plan,offer,(next,seed)=>
+                    buildPlan(prior,{...options,...next},config,state,signal,seed));
+                signal.throwIfAborted();
+                if (room!==state.key || messages!==thread) throw Error('讨论已变化，本次结果未保存。');
+                const text=answer.reply || (proposed?.plan?'已整理好候选，请看这份计划。':proposed?'整理好了，请核对这份设定。':'当前方案没有变化。');
+                const entry={role:'assistant',text};
+                if (proposed) {
+                    offer={...proposed,anchor:previewKey(state),calls:current.calls};
+                    entry.decision='待确认';
+                }
+                const previous=proposed?thread.map(m=>m.decision==='待确认'?{...m,decision:'已替换'}:m):thread;
+                messages=[...previous,entry].slice(-80);
+                remember(true);
+                renderThread();
+                current.review=Boolean(proposed);
+                return (proposed?'方案待确认':answer.plain?'仅收到文字回复，计划未改':'导演已回复')+' · 模型请求 '+current.calls+' 次';
+            } catch(e) {
+                if (room===state.key && (!signal.aborted || messages===thread)) {
+                    messages=oldMessages;offer=oldOffer;
+                    if (!extract) el.note.value=note;
+                    renderThread();remember();
+                }
+                throw Error((e?.message||'本次操作未完成。')+(current.calls?'（已请求 '+current.calls+' 次）':''));
+            }
+        });
+    }
+    el.ask.onclick=()=>converse();
     el.note.onkeydown=e=>{
         if (e.key==='Enter' && !e.shiftKey && !e.isComposing && !job) {
             e.preventDefault(); el.ask.click();
         }
     };
-    el.plan.onclick=()=>work('正在整理讨论',async signal=>{
-        if (!messages.some(m=>m.role==='assistant')) throw Error('请先和导演交流，再提炼大纲。');
-        const config=connection(), state=await read(config.depth);
-        const plan=await makeWriter(config,settings())('plan',state.messages,signal,messages);
-        signal.throwIfAborted();
-        adopt(plan);
-    });
+    el.plan.onclick=()=>converse(true);
 
     el.reconcile.onclick=()=>work('核对上次玩家消息和回复',async signal=>{
         const pending=plan?.pending;
@@ -383,6 +519,7 @@ export function boot(host, buildParams) {
             sent?.floor!==pending.count || sent.role!=='user' || sent.text.trim()!==pending.line ||
             !reply?.text || reply.role!=='assistant' || /^\s*\[?(?:API\s*(?:错误|error)|请求失败|生成失败|error:)/i.test(reply.text))
             throw Error('未匹配到上轮消息和完整回复，进度未变。请检查主聊天。');
+        dropOffer();
         Object.assign(plan.steps[plan.done],{sent:pending.line,reply:excerpt(reply.text)});
         ++plan.done;
         delete plan.pending;
@@ -397,34 +534,20 @@ export function boot(host, buildParams) {
             info('5 秒内再点一次会清除本段的计划和进度。保留大纲、要求和主聊天。');
             return;
         }
-        plan=null;resetUntil=0;el.outline.open=true;
+        dropOffer();plan=null;resetUntil=0;el.outline.open=true;
         invalidatePreview();drawPlan();remember();
         info('已清除分轮计划。可以修改大纲后重新编排。');
     };
 
     el.arrange.onclick=()=>work('正在读取大纲',async signal=>{
         const opts={...settings(),rounds:number(el.rounds,1,50,'总轮数')};
-        const cfg=connection(), writer=makeWriter(cfg,opts);
-        const before=await read(opts.depth);
-        if (before.busy || before.last==='user') throw Error('请先等角色回完，再生成计划。');
-        const check=async()=>{
-            signal.throwIfAborted();
-            const after=await read(opts.depth);
-            if (after.busy || previewKey(before)!==previewKey(after) ||
-                JSON.stringify(before.messages)!==JSON.stringify(after.messages))
-                throw Error('编排期间正文有变化，请重新编排。');
-            signal.throwIfAborted();
-        };
-        const next=await arrange(plan,opts,cfg.tokens,async stage=>{
-            status('编排第 '+stage.起始轮+'–'+stage.结束轮+' 轮 · 共 '+opts.rounds+' 轮',stage.起始轮-1,opts.rounds);
-            const steps=await writer('schedule',before.messages,signal,[],stage);
-            await check();
-            return steps;
-        },signal);
+        const cfg=connection(), before=await read(opts.depth);
+        const next=await buildPlan(plan,opts,cfg,before,signal);
         signal.throwIfAborted();
         const old=plan;
         plan=next;
         try { remember(true); } catch(e) { plan=old; throw e; }
+        dropOffer();agreedRounds=opts.rounds;
         resetUntil=0; invalidatePreview();remember();
         el.outline.open=false;
         drawPlan();
@@ -456,6 +579,7 @@ export function boot(host, buildParams) {
     });
     function start(once) {
         return work('准备读取正文',async (signal,current)=>{
+            if (offer) throw Error('有一份待定方案，请先回到「商量剧情」选择采用或不采用。');
             const base=runOptions();
             const rounds=once?1:base.rounds-base.offset;
             const opts={...base,rounds,draft:el.draft.value,anchor};
@@ -498,6 +622,8 @@ export function boot(host, buildParams) {
     }
     el.start.onclick=()=>start(false);
     el.once.onclick=()=>start(true);
+    el.quickOnce.onclick=()=>{if (plan && !offer && !el.quickRun.hidden) return start(true);};
+    el.quickStart.onclick=()=>{if (plan && !offer && !el.quickRun.hidden) return start(false);};
 
     for (const k of ['CHAT_CHANGED','CHAT_LOADED']) {
         if (host.types[k]) host.events.on(host.types[k],()=>{
