@@ -1,5 +1,5 @@
 // Reuse the native TT extension manager; no custom Git downloader or file writes.
-export const VERSION='1.4.0';
+export const VERSION='1.5.0';
 
 export function ownExtensionName(modulePath) {
     const match=/^\/scripts\/extensions\/third-party\/([^/]+)\/index\.js$/.exec(modulePath);

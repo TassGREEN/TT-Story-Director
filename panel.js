@@ -128,6 +128,38 @@ const html = `
   </details>
   <label>叠加酒馆预设（可选）<select data-d="preset"></select></label>
   <small data-d="presetInfo"></small>
+  <details data-d="worldDetails" class="yd-outline">
+    <summary>全局世界书 · 导演参考</summary>
+    <div class="yd-stack">
+      <label>读取范围<select data-d="worldMode">
+        <option value="off">不读取（默认）</option>
+        <option value="all">跟随当前全部全局挂载</option>
+        <option value="selected">指定已挂载的世界书</option>
+      </select></label>
+      <small data-d="worldMountInfo"></small>
+      <div data-d="worldOptions" class="yd-stack" hidden>
+        <div data-d="worldList" class="yd-world-list" hidden></div>
+        <small data-d="worldMissing" hidden></small>
+        <label>读取条目<select data-d="worldEntries">
+          <option value="enabled">全部启用条目（含关键词条目）</option>
+          <option value="constant">仅常驻条目</option>
+        </select></label>
+        <label>世界书资料字符上限<select data-d="worldLimit">
+          <option value="12000">12,000 字符</option>
+          <option value="30000">30,000 字符（默认）</option>
+          <option value="60000">60,000 字符</option>
+          <option value="120000">120,000 字符</option>
+          <option value="200000">200,000 字符</option>
+        </select></label>
+        <div class="yd-row yd-wrap">
+          <button data-d="worldInspect" data-work>检查读取量</button>
+        </div>
+        <small data-d="worldReadInfo" role="status" aria-live="polite"></small>
+      </div>
+      <div class="yd-row yd-wrap"><button data-d="worldRefresh" data-work>刷新挂载列表</button></div>
+      <small>仅对当前聊天保存。选中的启用条目会作为参考资料发给导演模型（包括独立 API），不是按关键词激活的结果。超出上限会停止请求，不会静默截断。不修改酒馆原本的世界书与挂载状态。</small>
+    </div>
+  </details>
   <div class="yd-grid">
     <label>读取最近几条<input type="number" data-d="depth" min="1" max="12" value="6"></label>
     <label>输出上限（tokens）<input type="number" data-d="tokens" min="256" max="32768" value="4096"></label>

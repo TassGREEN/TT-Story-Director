@@ -9,6 +9,7 @@ import { arrange, batchSize, checkPlan, excerpt, signature, turnContext } from '
 import { presetEditor, renderSteps, showOffer, showSummary } from './views.js';
 import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 import { resolvePending, deleteRound } from './plan-actions.js';
+import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
 
 const ns = 'yanDirector:v1:';
 function load(key, initial) {
@@ -71,6 +72,7 @@ export function boot(host, buildParams, updater) {
     let room='', messages=[], job=null, anchor='', clearUntil=0;
     let plan=null, resetUntil=0, offer=null, agreedRounds=null;
     let updateNeedsReload=false;
+    let worldSettings=normalizeWorldSettings();
     const spec=()=>brief(settings(false),agreedRounds);
     const fields=['note','actor','direction','requirements','rounds','draft'];
     const editor=presetEditor(el,load('rules',{}),save,info);
@@ -87,7 +89,7 @@ export function boot(host, buildParams, updater) {
     }
     function remember(strict=false) {
         if (!room) return;
-        save(room,{messages:messages.slice(-80), anchor,plan,agreedRounds,offer,
+        save(room,{messages:messages.slice(-80), anchor,plan,agreedRounds,offer,worldSettings,
             ...Object.fromEntries(fields.map(name=>[name,el[name].value]))},strict);
     }
     function refreshPlan() {
@@ -231,6 +233,9 @@ export function boot(host, buildParams, updater) {
         plan=Array.isArray(data.plan?.steps) ? data.plan : null;
         agreedRounds=data.agreedRounds??plan?.steps.length??null;
         offer=data.offer??null;
+        worldSettings=normalizeWorldSettings(data.worldSettings);
+        renderWorldSettings();
+        el.worldReadInfo.textContent='';
         el.activeDetails.open=false;
         resetUntil=0;
         el.outline.open=!plan;
@@ -245,7 +250,7 @@ export function boot(host, buildParams, updater) {
     }
     function open() {
         roomChanged();
-        if (!job) options(el.mode.value,el.preset.value);
+        if (!job) {options(el.mode.value,el.preset.value);renderWorldSettings();}
         root.hidden=false; mini.hidden=true;
         el.thread.scrollTop=el.thread.scrollHeight;
     }
@@ -310,7 +315,8 @@ export function boot(host, buildParams, updater) {
     function settings(validate=true) {
         return {key:room,actor:el.actor.value.trim() || ctx().name1 || '梅洛',
             direction:el.direction.value.trim(),requirements:el.requirements.value.trim(),rules:editor.current(),
-            depth:validate?number(el.depth,1,12,'上下文条数'):Number(el.depth.value)};
+            depth:validate?number(el.depth,1,12,'上下文条数'):Number(el.depth.value),
+            worldSettings:normalizeWorldSettings(worldSettings)};
     }
     function makeWriter(config, opts) {
         return async (kind,rows,signal,discussion=[],stage)=>{
@@ -319,7 +325,11 @@ export function boot(host, buildParams, updater) {
             if (template.skipped) el.presetInfo.textContent='本次跳过 '+template.skipped+' 个脚本块，保留其余已启用的提示词。';
             if (!stage && plan && (kind==='discuss' || kind==='plan'))
                 stage=discussContext(plan);
-            const prompt=makeMessages(kind,opts,rows,discussion,template,stage);
+            const lore=await readGlobalWorldbooks(host.worldbooks,opts.worldSettings,signal);
+            signal.throwIfAborted();
+            if (opts.key!==chatKey(ctx())) throw Error('聊天已切换，本次未发送给导演。');
+            if (opts.worldSettings?.mode!=='off') el.worldReadInfo.textContent=loreSummary(lore);
+            const prompt=makeMessages(kind,opts,rows,discussion,template,stage,lore.books);
             if (job) job.calls++;
             const raw=await complete(context,config,prompt,template.sample,signal,buildParams);
             signal.throwIfAborted();
@@ -327,6 +337,74 @@ export function boot(host, buildParams, updater) {
             return parseOutput(kind,raw);
         };
     }
+
+    function loreSummary(result) {
+        return '读取 '+result.books.length+' 本 · '+result.count+' 条 · '+result.chars+' 字符'
+            +(result.missing.length?'；未挂载，已排除：'+result.missing.join('、'):'');
+    }
+    function renderWorldSettings() {
+        el.worldMode.value=worldSettings.mode;
+        el.worldEntries.value=worldSettings.entries;
+        el.worldLimit.value=String(worldSettings.limit);
+        el.worldOptions.hidden=worldSettings.mode==='off';
+        el.worldList.hidden=worldSettings.mode!=='selected';
+        let names=[];
+        try {
+            names=mountedNames(host.worldbooks);
+            el.worldMountInfo.textContent=names.length?'当前全局挂载 '+names.length+' 本：'+names.join('、'):'当前没有全局挂载的世界书。';
+        } catch(e) {el.worldMountInfo.textContent=e.message;}
+        const selected=new Set(worldSettings.names);
+        const labels=names.map(name=>{
+            const label=document.createElement('label'),input=document.createElement('input'),span=document.createElement('span');
+            label.className='yd-check';input.type='checkbox';input.checked=selected.has(name);
+            input.disabled=Boolean(job)||!room;span.textContent=name;
+            input.onchange=()=>{
+                const next=new Set(worldSettings.names);
+                if (input.checked) next.add(name); else next.delete(name);
+                changeWorldSettings({...worldSettings,names:[...next]});
+            };
+            label.append(input,span);return label;
+        });
+        el.worldList.replaceChildren(...labels);
+        const missing=worldSettings.names.filter(name=>!names.includes(name));
+        el.worldMissing.textContent=worldSettings.mode==='selected'&&missing.length?'已选但当前未挂载（不会读取）：'+missing.join('、'):'';
+        el.worldMissing.hidden=!el.worldMissing.textContent;
+    }
+    function changeWorldSettings(value) {
+        if (job || updateNeedsReload || !room || chatKey(ctx())!==room) {
+            renderWorldSettings();
+            if (!room) info('请先打开要配置的角色单聊。',true);
+            return;
+        }
+        const previous=worldSettings;
+        worldSettings=normalizeWorldSettings(value);
+        try {
+            // Save the selection before changing any other saved state.
+            remember(true);
+        } catch(e) {
+            worldSettings=previous;renderWorldSettings();info(e.message,true);return;
+        }
+        dropOffer();invalidatePreview();remember();refreshPlan();
+        el.worldReadInfo.textContent='';
+        renderWorldSettings();
+        info('当前聊天的导演世界书选项已保存。');
+    }
+    el.worldMode.onchange=()=>changeWorldSettings({...worldSettings,mode:el.worldMode.value});
+    el.worldEntries.onchange=()=>changeWorldSettings({...worldSettings,entries:el.worldEntries.value});
+    el.worldLimit.onchange=()=>changeWorldSettings({...worldSettings,limit:Number(el.worldLimit.value)});
+    el.worldRefresh.onclick=()=>{if(!job)renderWorldSettings();};
+    el.worldDetails.ontoggle=()=>{if(el.worldDetails.open && !job)renderWorldSettings();};
+    el.worldInspect.onclick=()=>work('读取世界书统计（不请求模型）',async signal=>{
+        try {
+            const result=await readGlobalWorldbooks(host.worldbooks,worldSettings,signal);
+            signal.throwIfAborted();
+            el.worldReadInfo.textContent=loreSummary(result);
+            return loreSummary(result)+'；未请求导演模型。';
+        } catch(e) {
+            if (!signal.aborted) el.worldReadInfo.textContent=e.message;
+            throw e;
+        }
+    });
 
     el.mode.onchange=el.preset.onchange=showOptions;
     el.url.oninput=()=>{
