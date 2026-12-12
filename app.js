@@ -8,6 +8,7 @@ import { brief, pendingContext, discussContext, propose } from './dialogue.js';
 import { arrange, batchSize, checkPlan, excerpt, signature, turnContext } from './outline.js';
 import { presetEditor, renderSteps, showOffer, showSummary } from './views.js';
 import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
+import { resolvePending, deleteRound } from './plan-actions.js';
 
 const ns = 'yanDirector:v1:';
 function load(key, initial) {
@@ -35,7 +36,7 @@ function delay(signal) {
     });
 }
 
-export function boot(host, buildParams) {
+export function boot(host, buildParams, updater) {
     const ui=mountPanel();
     const { el, root, mini, tab }=ui;
     const command=createController(host);
@@ -69,6 +70,7 @@ export function boot(host, buildParams) {
     }
     let room='', messages=[], job=null, anchor='', clearUntil=0;
     let plan=null, resetUntil=0, offer=null, agreedRounds=null;
+    let updateNeedsReload=false;
     const spec=()=>brief(settings(false),agreedRounds);
     const fields=['note','actor','direction','requirements','rounds','draft'];
     const editor=presetEditor(el,load('rules',{}),save,info);
@@ -90,14 +92,16 @@ export function boot(host, buildParams) {
     }
     function refreshPlan() {
         el.boardBar.hidden=!plan;
-        el.reconcile.hidden=!plan?.pending || Boolean(job?.inChat);
+        el.recovery.hidden=!plan?.pending || Boolean(job?.inChat);
+        el.recoveryRound.textContent=plan?.pending?'第 '+(plan.done+1)+' 轮 · 人工确认':'';
+        el.recoveryLine.textContent=plan?.pending?String(plan.pending.line??''):'';
         el.manualLabel.textContent=el.draft.value.trim()?'下一条实发稿 · 按原文发送':'手写下一条（可选）';
         const finished=plan && plan.done===plan.steps.length;
         const changed=plan && plan.signature!==signature({...settings(false),rounds:Number(el.rounds.value)});
         el.progress.textContent=plan?'已完成 '+plan.done+' / '+plan.steps.length+' 轮':'';
         el.arrange.textContent=!plan?'生成逐轮计划':plan.done?'重排剩余轮次':'重新编排';
         el.arrangeInfo.textContent=plan?'保留已完成记录，替换未发候选。':'先排每轮目标和候选，不发送。';
-        el.notice.textContent=plan?.pending ? '请查看主聊天。确认上轮已完整回复后点下方核对；如未发出，可重新编排。'
+        el.notice.textContent=plan?.pending ? '上轮发送结果未自动核实。请查看主聊天，然后人工确认、保留或跳过本轮；操作本身不会发送消息。'
             :changed?'设定已变，请按新要求重排。'
             :finished?'本段已完成。可增加总轮数继续编排，或清除计划开始新一段。'
             :plan && el.draft.value.trim()?'下一轮将直接使用实发稿；清空后恢复临场改写。':'';
@@ -115,12 +119,47 @@ export function boot(host, buildParams) {
         if (el.draft.value.trim() && ready) el.talkHint.textContent='下一条按现有实发稿发送，请先到「编排与代写」核对。';
         el.talkHint.hidden=!el.talkHint.textContent;
         if (el.activeDetails.open) showSummary(el.activeBody,spec(),changed?null:plan);
-        el.runInfo.textContent=plan?'每轮根据大纲、候选和最新回复调整实发内容。暂停后可修改未发轮次。'
+        el.runInfo.textContent=plan?'每轮根据大纲、候选和最新回复调整实发内容。暂停后可编辑或删除未完成轮次，后续轮次自动前移。'
             :'未分轮时直接按大纲代写。每轮发一条，等角色回完再继续。';
     }
     function drawPlan() {
         refreshPlan();
-        renderSteps(el.board,plan,()=>{dropOffer();invalidatePreview();remember();refreshPlan();},Boolean(job));
+        renderSteps(el.board,plan,()=>{dropOffer();invalidatePreview();remember();refreshPlan();},Boolean(job),removeStep);
+    }
+    // Save the plan, total, draft and offer atomically; restore in-memory state on failure.
+    function applyPlanChange(next,{updateRounds=false,resetDraft=false}={}) {
+        const previous={plan,offer,anchor,agreedRounds,messages};
+        const rounds=el.rounds.value,draft=el.draft.value,manualOpen=el.manual.open;
+        plan=next;
+        if (updateRounds) {
+            agreedRounds=next?.steps.length||null;
+            el.rounds.value=String(agreedRounds||1);
+        }
+        if (resetDraft || anchor) {
+            el.draft.value='';anchor='';el.manual.open=false;
+        }
+        if (offer) {
+            messages=messages.map(m=>m.decision==='待确认'?{...m,decision:'已失效'}:m);
+            offer=null;
+        }
+        try {remember(true);} catch(e) {
+            ({plan,offer,anchor,agreedRounds,messages}=previous);
+            el.rounds.value=rounds;el.draft.value=draft;el.manual.open=manualOpen;
+            throw e;
+        }
+        if (el.proposal.open) el.proposal.close();
+        resetUntil=0;
+        if (!plan) el.outline.open=true;
+        renderThread();drawPlan();
+    }
+    function removeStep(index) {
+        if (job || !plan || chatKey(ctx())!==room) return;
+        try {
+            const next=deleteRound(plan,index);
+            applyPlanChange(next.steps.length?next:null,{updateRounds:true,resetDraft:index===plan.done});
+            info(plan?'已删除第 '+(index+1)+' 轮，剩余 '+(plan.steps.length-plan.done)+' 轮。后续编号已更新，主聊天不变。'
+                :'已删除最后一个候选，保留大纲和主聊天。可重新编排。');
+        } catch(e) {info(e.message,true);}
     }
     function invalidatePreview() {
         if (anchor) {el.draft.value='';anchor='';el.manual.open=false;}
@@ -213,7 +252,7 @@ export function boot(host, buildParams) {
     ui.menu.onclick=ui.settings.onclick=el.show.onclick=open;
 
     function cancel(reason='已暂停') {
-        if (!job) return;
+        if (!job || job.nonCancelable) return;
         job.reason=reason;
         job.aborter.abort();
         el.stop.disabled=el.pause.disabled=true;
@@ -223,6 +262,7 @@ export function boot(host, buildParams) {
     function lock(value) {
         root.querySelectorAll('[data-work],input,select,textarea').forEach(node=>node.disabled=value);
         el.stop.disabled=el.pause.disabled=false;
+        el.stop.hidden=el.pause.hidden=Boolean(value && job?.nonCancelable);
         el.footer.hidden=!value;
         mini.hidden=!value || !root.hidden;
     }
@@ -235,12 +275,13 @@ export function boot(host, buildParams) {
     }
     el.pause.onclick=el.stop.onclick=()=>cancel();
 
-    async function work(label,fn,{needsChat=true,running=false}={}) {
+    async function work(label,fn,{needsChat=true,running=false,nonCancelable=false}={}) {
         if (job) return;
+        if (updateNeedsReload) {info('插件文件已更新，请到「连接与预设 → 插件更新」刷新页面后继续。',true);return;}
         roomChanged();
         if (needsChat && !room) { info('请先打开目标单聊。',true);return; }
         const aborter=new AbortController();
-        const current=job={aborter,room,done:0,inChat:false,running,calls:0};
+        const current=job={aborter,room,done:0,inChat:false,running,calls:0,nonCancelable};
         lock(true); status(label);
         el.stop.textContent=el.pause.textContent=running?'暂停':'取消';
         const since=Date.now();
@@ -257,7 +298,8 @@ export function boot(host, buildParams) {
             if (aborter.signal.aborted) info((current.reason||'已暂停')+(running?'，已完成 '+current.done+' 轮。':'。'));
             const title=el.status.textContent;
             const isError=el.status.dataset.error==='true';
-            job=null; lock(false);refreshPlan();
+            job=null; lock(false);
+            if (current.running) drawPlan(); else refreshPlan();
             if (current.review && !aborter.signal.aborted && room===current.room && !root.hidden && offer)
                 showOffer(el,offer,spec(),plan);
             if (root.hidden && current.room===room && !aborter.signal.aborted)
@@ -331,6 +373,55 @@ export function boot(host, buildParams) {
         return '导演模型已返回文本，连接正常。';
     },{needsChat:false});
 
+    el.loadedVersion.textContent=updater?.version?'v'+updater.version:'未知';
+    function updateInfo(text,error=false) {
+        el.updateInfo.textContent=text;
+        el.updateInfo.dataset.error=String(error);
+    }
+    el.checkUpdate.onclick=()=>work('正在检查插件更新',async signal=>{
+        if (!updater) throw Error('此环境不支持插件内更新。');
+        updateInfo('正在读取 TT 的 Git 更新状态…');
+        try {
+            const result=await updater.check(signal);
+            signal.throwIfAborted();
+            const label=(result.isUpToDate?'远端与本地提交一致':'发现远端更新')+
+                ' · '+(result.currentBranchName||'未知分支')+' @ '+result.currentCommitHash.slice(0,7);
+            updateInfo(label+'\n来源：'+result.remoteUrl+(result.isUpToDate?'':'\n可点击「直接拉取更新」。'));
+            return label;
+        } catch(e) {
+            updateInfo(signal.aborted?'已取消检查。':e.message,!signal.aborted);
+            throw e;
+        }
+    },{needsChat:false});
+    el.pullUpdate.onclick=()=>work('正在拉取插件更新',async()=>{
+        if (!updater) throw Error('此环境不支持插件内更新。');
+        if (host.busy()) throw Error('请先等待主聊天生成结束，再更新插件。');
+        remember(true);
+        updateInfo('TT 正在拉取已配置的 Git 分支，请勿退出应用。');
+        try {
+            const result=await updater.pull();
+            const commit=result.shortCommitHash?' · '+result.shortCommitHash:'';
+            updateNeedsReload=!result.isUpToDate;
+            el.reloadUpdate.hidden=false;
+            const label=result.isUpToDate?'已是最新提交'+commit+'。如刚从其他入口更新过，也可刷新页面。'
+                :'已拉取新提交'+commit+'。请刷新页面加载新版；不会清除已保存的计划。';
+            updateInfo(label);
+            return label;
+        } catch(e) {
+            updateInfo(e.message+'\n请核对网络与安装来源。未自动重试。',true);
+            throw e;
+        }
+    },{needsChat:false,nonCancelable:true});
+    el.reloadUpdate.onclick=()=>{
+        if (job) return;
+        if (host.busy() || host.attached() || host.input()?.value || document.querySelector('.mes_edit_textarea, dialog[open]')) {
+            updateInfo('请先完成生成、编辑或处理主输入框草稿和附件，再刷新。',true);
+            return;
+        }
+        try {remember(true);globalThis.location.reload();}
+        catch(e) {updateInfo(e.message,true);}
+    };
+
     el.activeDetails.ontoggle=()=>{
         if (el.activeDetails.open) refreshPlan();
     };
@@ -387,6 +478,7 @@ export function boot(host, buildParams) {
     }
 
     async function buildPlan(prior,opts,cfg,before,signal,seed=null) {
+        if (prior?.pending) throw Error('请先人工处理待确认轮次，再重新编排。');
         if (before.busy || before.last==='user') throw Error('请先等角色回完，再生成计划。');
         const writer=makeWriter(cfg,opts);
         return arrange(prior,opts,cfg.tokens,async stage=>{
@@ -509,24 +601,33 @@ export function boot(host, buildParams) {
     };
     el.plan.onclick=()=>converse(true);
 
-    el.reconcile.onclick=()=>work('核对上次玩家消息和回复',async signal=>{
-        const pending=plan?.pending;
-        if (!pending) throw Error('没有待核对的轮次。');
-        const state=await read(2);
-        signal.throwIfAborted();
-        const [sent,reply]=state.messages;
-        if (state.busy || state.last!=='assistant' || state.count!==pending.count+2 ||
-            sent?.floor!==pending.count || sent.role!=='user' || sent.text.trim()!==pending.line ||
-            !reply?.text || reply.role!=='assistant' || /^\s*\[?(?:API\s*(?:错误|error)|请求失败|生成失败|error:)/i.test(reply.text))
-            throw Error('未匹配到上轮消息和完整回复，进度未变。请检查主聊天。');
-        dropOffer();
-        Object.assign(plan.steps[plan.done],{sent:pending.line,reply:excerpt(reply.text)});
-        ++plan.done;
-        delete plan.pending;
-        el.draft.value='';anchor='';el.manual.open=false;
-        drawPlan();remember(true);
-        return '已核对第 '+plan.done+' 轮。没有发送新消息。';
-    });
+    function recover(mode) {
+        if (chatKey(ctx())!==room) {roomChanged();info('聊天已切换，请确认当前计划。',true);return;}
+        return work('处理待确认轮次',async signal=>{
+            const prior=plan,key=room;
+            if (!prior?.pending) throw Error('没有待人工确认的轮次。');
+            if (host.busy()) throw Error('酒馆正在生成，请等回复结束后再确认。');
+            // A transcript read is optional enrichment, not a condition for manual confirmation.
+            let state=null;
+            if (mode==='complete') {
+                try {state=await read(12);} catch {}
+            }
+            signal.throwIfAborted();
+            if (room!==key || chatKey(ctx())!==key || plan!==prior)
+                throw Error('聊天或计划已切换，本次未修改。');
+            if (state?.busy || host.busy()) throw Error('酒馆正在生成，请等回复结束后再确认。');
+            const round=prior.done+1;
+            let next=resolvePending(prior,mode==='complete'?'complete':'retry',state?.messages??[]);
+            if (mode==='skip') next=deleteRound(next,next.done);
+            applyPlanChange(next.steps.length?next:null,{updateRounds:mode==='skip',resetDraft:true});
+            if (mode==='complete') return '已人工确认第 '+round+' 轮完成。未发送新消息，可继续剩余轮次。';
+            if (mode==='skip') return '已跳过第 '+round+' 轮并删除候选。主聊天不变，未发送新消息。';
+            return '已解除待确认状态，保留第 '+round+' 轮。请检查主聊天后手动续跑或编辑候选。';
+        });
+    }
+    el.reconcile.onclick=()=>recover('complete');
+    el.retryPending.onclick=()=>recover('retry');
+    el.skipPending.onclick=()=>recover('skip');
     el.resetPlan.onclick=()=>{
         if (!plan || job) return;
         if (Date.now()>resetUntil) {

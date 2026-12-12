@@ -62,7 +62,14 @@ const html = `
     <button data-d="resetPlan" data-work class="yd-text">清除计划</button>
   </div>
   <div data-d="notice" class="yd-notice" hidden></div>
-  <button data-d="reconcile" data-work hidden>核对上次发送并更新进度</button>
+  <section data-d="recovery" class="yd-recovery" hidden>
+    <strong data-d="recoveryRound"></strong>
+    <small>先查看主聊天，再决定是否计为完成。以下操作仅调整计划，不会自动发送或删除聊天消息。</small>
+    <details><summary>查看待确认的原稿</summary><p data-d="recoveryLine"></p></details>
+    <button data-d="reconcile" data-work class="yd-action">确认已完成 · 进度 +1</button>
+    <button data-d="retryPending" data-work>保留本轮 · 解除待确认</button>
+    <button data-d="skipPending" data-work class="yd-text">跳过本轮 · 删除候选</button>
+  </section>
   <details class="yd-manual" data-d="manual">
     <summary data-d="manualLabel">手写下一条（可选）</summary>
     <textarea data-d="draft" aria-label="下一条实发稿" maxlength="800" rows="3" placeholder="这里有文字时，下一轮按原文发送。留空让导演根据最新正文改写。"></textarea>
@@ -77,6 +84,17 @@ const html = `
   <div data-d="board" class="yd-board" hidden></div>
 </main>
 <main class="yd-page" data-page="setup" hidden>
+  <details class="yd-outline">
+    <summary>插件更新 · <span data-d="loadedVersion"></span></summary>
+    <div class="yd-stack">
+      <small data-d="updateInfo" class="yd-update-info" role="status" aria-live="polite">使用 TT 原生 Git 更新，无需先检查即可直接拉取。</small>
+      <div class="yd-row yd-wrap">
+        <button data-d="checkUpdate" data-work>检查更新</button>
+        <button data-d="pullUpdate" data-work class="yd-action">直接拉取更新</button>
+        <button data-d="reloadUpdate" data-work hidden>刷新页面</button>
+      </div>
+    </div>
+  </details>
   <label>导演连接<select data-d="mode"></select></label>
   <div data-d="custom" class="yd-stack">
     <label>API 地址<input data-d="url" type="url" spellcheck="false" placeholder="https://example.com/v1"></label>

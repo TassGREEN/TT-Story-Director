@@ -40,7 +40,7 @@ export function presetEditor(el,saved,save,info) {
     return {current:()=>readPreset(rules),persist};
 }
 
-export function renderSteps(board,plan,edit,locked) {
+export function renderSteps(board,plan,edit,locked,remove) {
     board.replaceChildren();
     board.hidden=!plan;
     if (!plan) return;
@@ -56,7 +56,7 @@ export function renderSteps(board,plan,edit,locked) {
         title.append(node('b','第 '+(i+1)+' 轮'),goal);
         card.append(title);
         if (i<done) {
-            card.append(node('small','实际发送'),node('p',step.sent),node('small','角色回应节选'),node('p',step.reply));
+            card.append(node('small',step.manual?'人工确认 · 实发记录':'实际发送'),node('p',step.sent||(step.manual?'（未自动匹配到实发消息。）':'')),node('small','角色回应节选'),node('p',step.reply));
             past.append(card);
             continue;
         }
@@ -77,6 +77,14 @@ export function renderSteps(board,plan,edit,locked) {
             };
             wrapper.append(input);
             card.append(wrapper);
+        }
+        if (plan.pending && i===done) {
+            card.append(node('small','本轮待人工确认，请使用上方恢复操作。'));
+        } else if (remove) {
+            const action=node('button','删除第 '+(i+1)+' 轮');
+            action.type='button';action.className='yd-delete-round';action.dataset.work='';
+            action.disabled=locked;action.onclick=()=>remove(i);
+            card.append(action);
         }
         board.append(card);
     }

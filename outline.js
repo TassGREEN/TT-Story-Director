@@ -22,7 +22,8 @@ export function outlineContext(steps,done,total) {
     return {
         总轮数:total, 已完成轮数:done,
         实际进展:steps.slice(0,done).map((s,i)=>({
-            轮:i+1, 实发:excerpt(s.sent), 回应节选:s.reply,
+            轮:i+1, 实发:excerpt(s.sent||'')||(s.manual?'（人工确认，未自动匹配实发消息。）':''), 回应节选:s.reply,
+            ...(s.manual?{记录来源:'人工确认'}:{}),
         })),
         待执行目标:steps.slice(done).map((s,i)=>({轮:done+i+1,目标:s.goal})),
     };
@@ -40,7 +41,7 @@ export function signature(opts) {
 }
 
 export function checkPlan(plan,opts) {
-    if (plan.pending) throw Error('上次发送结果待核对。请先查看主聊天，再重新编排剩余轮次。');
+    if (plan.pending) throw Error('上次发送结果待人工确认。请在「编排与代写」确认、保留或跳过本轮。');
     if (plan.done>=plan.steps.length) throw Error('本段已跑完。请先新建计划。');
     if (plan.signature!==signature(opts))
         throw Error('大纲、要求、代写人或总轮数已变，请先重新编排。');

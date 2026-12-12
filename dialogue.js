@@ -43,7 +43,7 @@ function edits(rows,base,spec) {
 export async function propose(answer,active,plan,pending,generate) {
     const {action}=answer;
     if (action==='chat') return null;
-    if (plan?.pending) throw Error('上次发送尚未核对，请先在「编排与代写」核对进度。');
+    if (plan?.pending) throw Error('上次发送结果待人工确认，请先在「编排与代写」处理该轮。');
     const base=pending?.spec??active;
     let spec=base, next=null;
     if (action==='edit') {

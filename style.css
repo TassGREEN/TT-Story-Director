@@ -110,3 +110,12 @@
 #yd-story-director .yd-preview :is(p,del) {display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px;font-size:14px;}
 #yd-story-director .yd-preview del {color:var(--yd-dim);opacity:.8;}
 #yd-story-director .yd-preview small {color:var(--yd-muted);}
+
+#yd-story-director .yd-recovery {display:grid;gap:8px;grid-template-columns:minmax(0,1fr);padding:11px;border:1px solid var(--yd-edge);border-radius:10px;background:#232936;}
+#yd-story-director .yd-recovery>strong {color:var(--yd-accent);}
+#yd-story-director .yd-recovery p {white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px;font-size:13px;}
+#yd-story-director .yd-recovery button {white-space:normal;}
+#yd-story-director .yd-delete-round {color:#ffcebd;background:#392628;border-color:#815758;margin:2px 0 8px;}
+
+#yd-story-director .yd-update-info {white-space:pre-wrap;overflow-wrap:anywhere;}
+#yd-story-director .yd-update-info[data-error=true] {color:#ffcebd;}

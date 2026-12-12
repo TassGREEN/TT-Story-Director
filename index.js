@@ -1,6 +1,7 @@
 import * as tt from '/script.js';
 import * as openai from '/scripts/openai.js';
 import { boot } from './app.js';
+import { createUpdater } from './updater.js';
 
 if (window.top === window && !document.getElementById('yd-story-director')) {
     const context = () => globalThis.SillyTavern.getContext();
@@ -17,5 +18,6 @@ if (window.top === window && !document.getElementById('yd-story-director')) {
         send: () => tt.sendTextareaMessage(),
         idle: () => tt.waitForGenerationIdle(),
     };
-    boot(host,openai.createGenerationParameters);
+    const updater=createUpdater({modulePath:new URL(import.meta.url).pathname,getHeaders:()=>tt.getRequestHeaders()});
+    boot(host,openai.createGenerationParameters,updater);
 }
