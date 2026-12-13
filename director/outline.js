@@ -1,4 +1,5 @@
 import { validateMessage } from './prompt.js';
+import { checkDirection } from './events.js';
 
 export function aim(value) {
     if (typeof value!=='string' || !value.trim() || value.length>300) throw Error('每轮目标应为 1–300 字。');
@@ -37,7 +38,10 @@ export function turnContext(plan,index) {
 }
 
 export function signature(opts) {
-    return JSON.stringify([opts.actor,opts.direction,opts.requirements,opts.rounds]);
+    // Keep the exact signature of v1 plans until a long-term arc is set.
+    const parts=[opts.actor,opts.direction,opts.requirements,opts.rounds];
+    if(opts.arc?.trim()) parts.push(opts.arc.trim());
+    return JSON.stringify(parts);
 }
 
 export function checkPlan(plan,opts) {
@@ -58,7 +62,8 @@ export function batchSize(tokens) {
 // Build off-screen. A cancelled or malformed batch never replaces an approved plan.
 export async function arrange(prior,opts,tokens,produce,signal,initial=null) {
     const done=prior?.done ?? 0;
-    if (!opts.direction.trim()) throw Error('请先填写大纲，或从私聊提炼大纲。');
+    checkDirection(opts);
+    if (!opts.direction.trim()) throw Error('请先填写当前事件，或从私聊提炼大纲。');
     if (opts.rounds<=done) throw Error('总轮数必须大于已完成轮数。也可以新建计划。');
     const steps=prior ? prior.steps.slice(0,done) : [];
     const batch=batchSize(tokens);

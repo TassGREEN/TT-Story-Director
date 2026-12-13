@@ -11,9 +11,9 @@ const target={sessionId:'elsewhere'};
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const turns=(f,n=6,data=f.other)=>{let id;while(n-->0) id=f.turn(data);return id;};
 
-test('20 项仅限 Session；跨会话工具不出现在 25 项 MCP、脚本、界面诊断和普通只读入口',async t=>{
+test('21 项仅限 Session；跨会话工具不出现在 25 项 MCP、脚本、界面诊断和普通只读入口',async t=>{
     const f=fixture(t);
-    assert.equal(CATALOG.length,20);
+    assert.equal(CATALOG.length,21);
     assert.equal(BRIDGE_TOOLS.length,25);
     for(const tool of [find,read]) {
         const args=tool===find?{}:target;

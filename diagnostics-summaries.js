@@ -1,5 +1,5 @@
 import { VERSION } from './catalog.js';
-import { DiagnosticError, hasBai, pluginIds } from './diagnostics-plugins.js';
+import { DiagnosticError, hasBai, pluginIds, HELPER, TEMPLATE } from './diagnostics-plugins.js';
 import { directorStatus } from './director-dock.js';
 
 export function status(api,extensions,busy,reloadRequired) {
@@ -89,6 +89,25 @@ export async function logs(api,extensions) {
         }
     }
     return {groups:[...grouped.values()].sort(latest).slice(0,50),unavailable};
+}
+
+// Only the existing frontend buffer, and only if the caller may use tt_logs.
+// Grouping is page-wide evidence, never an attribution to a particular floor.
+export async function formatWarnings(api) {
+    try {
+        const rows=await api?.dev?.frontendLogs?.list({limit:160});
+        if(!Array.isArray(rows)) return '';
+        const known=[HELPER,TEMPLATE].map(id=>({id,encoded:id}));
+        const counts=new Map();
+        for (const row of rows.slice(0,160)) {
+            const item=logSignature(row,'frontend',known);
+            if(!item?.plugin) continue;
+            const key=(item.plugin===HELPER?'酒馆助手':'提示词模板')+' '+item.category;
+            counts.set(key,(counts.get(key)??0)+1);
+        }
+        return counts.size?'近期前端告警或错误（不一定来自本楼）：'+
+            [...counts].slice(0,4).map(([type,n])=>type+' × '+n).join('，')+'。':'';
+    } catch {return '';}
 }
 
 const chatId = ctx => ctx?.getCurrentChatId?.() || ctx?.chatId;

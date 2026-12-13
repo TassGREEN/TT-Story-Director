@@ -9,7 +9,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {Window} from 'happy-dom';
 import {connectionFixture} from './connection-fixture.mjs';
 import {fixture as memoryFixture,message,at} from './memory-fixture.mjs';
-import {SUMMARY_TOOL,READ_TOOL,FIX_TOOL,toolId} from '../catalog.js';
+import {SUMMARY_TOOL,READ_TOOL,FIX_TOOL,CHECK_TOOL,toolId} from '../catalog.js';
 import {attachedNotes} from '../sessions-branch.js';
 
 const base=new URL('../',import.meta.url);
@@ -368,14 +368,14 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     assert.equal(localStorage.getItem(on),null);
 });
 
-test('助手通过正式入口收到相同的 20 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
+test('助手通过正式入口收到相同的 21 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
     const {tools,shadow,ctx,requests,status}=await launch(t);
     ctx.characters[0].name='<img alt="book">海港';
     ctx.characters[0].description='private full card';
     const call=(name,cancel=new AbortController())=>tools.get(name)({},{
         target:{kind:'session'},runId:'fixture-run',signal:cancel.signal,
     });
-    assert.deepEqual((await call('tt_workspace')).session,{registered:20,failed:[]});
+    assert.deepEqual((await call('tt_workspace')).session,{registered:21,failed:[]});
     assert(imported.has('/scripts/power-user.js'));
     shadow.querySelector('button[aria-label="收起工作台"]').click();
     assert(shadow.querySelector('.frame').hidden);
@@ -477,4 +477,82 @@ test('按楼校正面板从助手首页直接进入；分类、参考楼、结�
     assert.equal(field('diff').textContent,'');
     assert.equal(saved.length,3);
     assert.equal(f.calls.length,0);
+});
+
+test('只检查：不请求模型或保存。输入、切聊天、换版本会丢弃旧结果，权限与校正彼此独立',async t=>{
+    const page=await launch(t),f=memoryFixture(t);
+    const {ctx,shadow}=page;
+    const api=window.__TAURITAVERN__.api;
+    api.agent.sessions=f.sessions;
+    const saved=[],serviceCalls=[];
+    const before='<story>隐私正文。<% if (getvar("hiddenKey")) { %>内容<% } %>';
+    Object.assign(ctx,f.ctx,{chat:[{mes:'另一楼'},{mes:'玩家',is_user:true},{mes:before}],
+        saveChat:async()=>saved.push(true)});
+    ctx.extensionSettings.tavern_helper={render:{enabled:true,depth:1,depth_ignore_hidden:false}};
+    ctx.extensionSettings.character_allowed_regex=['test.png'];
+    ctx.extensionSettings.preset_allowed_regex={openai:['synthetic']};
+    ctx.getPresetManager=()=>({apiId:'openai',getSelectedPresetName:()=>'synthetic',getPresetList:()=>({preset_names:[]})});
+    const mocks={TavernHelper:{getTavernRegexes:({type})=>{serviceCalls.push(type);return [];}},
+        EjsTemplate:{getFeatures:()=>{serviceCalls.push('features');return {enabled:true,render_enabled:true,depth_limit:0};}}};
+    for (const [name,source] of Object.entries(mocks)) {
+        const old=Object.getOwnPropertyDescriptor(globalThis,name);
+        Object.defineProperty(globalThis,name,{value:source,configurable:true});
+        t.after(()=>old?Object.defineProperty(globalThis,name,old):delete globalThis[name]);
+    }
+    await shadow.querySelector('.quick[aria-label="按楼校正"]').onclick();
+    const panel=document.getElementById('yd-story-director');
+    const field=name=>panel.querySelector('[data-f="'+name+'"]');
+    const check=()=>field('check').onclick({isTrusted:true});
+    const input=(name,value)=>{
+        field(name).value=value;
+        field(name).dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    const output=field('inspection');
+    assert(output.hidden);
+    assert.equal(field('run').disabled,false);
+    assert.equal(field('check').disabled,false);
+    await field('check').onclick({isTrusted:false});
+    input('reference','2');
+    assert.equal(field('run').disabled,true);
+    assert.equal(field('check').disabled,false);
+    assert.deepEqual(serviceCalls,[]);
+    await check();
+    assert.equal(output.hidden,false);
+    assert.match(output.textContent,/#2.*排版标签.*酒馆助手.*正则.*提示词模板.*条件线索/);
+    assert.doesNotMatch(output.textContent,/隐私正文|hiddenKey|另一楼|synthetic/);
+    assert.equal(output.querySelector('story'),null);
+    assert.equal(field('result').hidden,true);
+    assert.deepEqual([...serviceCalls].sort(),['character','features','global','preset']);
+    input('reference','');
+    input('floors','1');
+    assert(output.hidden && output.textContent==='');
+    assert.equal(field('check').disabled,true);
+    input('floors','0-2');await check();
+    assert.equal(output.querySelectorAll('details').length,2);
+    assert.match(output.textContent,/#0.*超出范围.*#2/);
+    field('latest').click();
+    assert.equal(output.hidden,true);
+    const active=Promise.withResolvers(),pending=Promise.withResolvers();
+    api.dev={frontendLogs:{list:()=>{active.resolve();return pending.promise;}}};
+    const waiting=check();await active.promise;
+    assert.equal(field('run').disabled,true);
+    input('floors','0');
+    pending.resolve([]);await waiting;
+    assert.equal(output.hidden,true);
+    assert.equal(field('check').disabled,false);
+    assert.equal(serviceCalls.length,8); // Superseded before either plugin was consulted.
+    f.profile.tools.allow.push(toolId(CHECK_TOOL));
+    f.caller.messages.push({...message(1,f.meta.runId,'user','看看第2楼的格式'),createdAt:new Date(Date.now()+10).toISOString()});
+    const result=await page.tools.get(CHECK_TOOL)({floors:2},f.meta);
+    assert.equal(result.state,'checked');
+    assert.match(result.results[0].template,/条件线索/);
+    assert.doesNotMatch(JSON.stringify(result),/隐私正文|hiddenKey|另一楼/);
+    assert.equal(shadow.querySelector('dialog[open]'),null);
+    await check();
+    assert.equal(output.hidden,false);
+    ctx.chatId='another';ctx.chat=[{mes:'新聊天'}];page.events.emit('CHAT_CHANGED');
+    assert.equal(output.hidden,true);
+    assert.equal(output.textContent,'');
+    assert.equal(field('floors').value,'最新');
+    assert.equal(saved.length+f.calls.length+page.requests.length,0);
 });

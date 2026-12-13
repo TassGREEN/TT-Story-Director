@@ -431,3 +431,194 @@ test('未知或半加载的外部面板不会被顶替；空聊天不能发送',
     assert.equal(f.sent.length+f.calls.length,0);
     page.dispose();
 });
+
+const record=()=>JSON.parse(localStorage.getItem(key('demo-A')));
+function switchTo(root,id) {
+    const menu=field(root,'switchEvent');
+    menu.value=String(id);menu.dispatchEvent(new Event('change',{bubbles:true}));
+}
+
+test('沿用旧版草稿和进度；事件可切、可重开，清空讨论和删除只动本事件',async t=>{
+    const f=fixture(t);
+    oldPlan();
+    let page=f.dock();
+    await page.show();
+    let root=f.layers[0].root;
+    const value=name=>field(root,name).value;
+    input(root,'draft','第一段的手写稿。');
+    await trigger(root,'once');
+    assert.equal(record().plan.done,1);
+    input(root,'note','还有想讨论的');
+    input(root,'draft','未发的第二条。');
+    await trigger(root,'copyArc');
+    assert.equal(value('arc'),value('direction'));
+    assert.match(field(root,'focusArc').textContent,/在桥边谈一谈/);
+    input(root,'arc','以后一起查清旧案');
+    await trigger(root,'newEvent');
+    assert.equal(value('switchEvent'),'2');
+    assert.equal(value('arc'),'以后一起查清旧案');
+    for(const name of ['draft','note','direction','requirements']) assert.equal(value(name),'');
+    assert.equal(record().plan,null);
+    assert.doesNotMatch(field(root,'thread').textContent,/私聊专用标记/);
+    for(const name of ['arrange','preview','once','start']) {
+        await trigger(root,name);
+        assert.match(field(root,'status').textContent,/当前事件/);
+    }
+    assert.equal(f.calls.length,0);
+    input(root,'direction','只在岸边交谈');
+    input(root,'note','帮我看看');
+    f.answers.push({action:'chat',reply:'只聊第二段'});
+    await trigger(root,'ask');
+    assert.match(JSON.stringify(f.calls[0]),/以后一起查清旧案.*只在岸边交谈/);
+    assert.doesNotMatch(JSON.stringify(f.calls[0]),/在桥边谈一谈|私聊专用标记|还有想讨论的|未发的第二条/);
+    await trigger(root,'clear');await trigger(root,'clear');
+    assert.equal(record().messages.length,0);
+    input(root,'draft','第二段的台词。');
+    switchTo(root,1);
+    assert.equal(value('draft'),'未发的第二条。');
+    assert.equal(value('note'),'还有想讨论的');
+    assert.match(field(root,'thread').textContent,/私聊专用标记/);
+    assert.equal(record().plan.done,1);
+    assert.match(field(root,'notice').textContent,/重排/);
+    await trigger(root,'once');
+    assert.equal(f.sent.length,1);
+    f.answers.push({steps:[{round:2,goal:'试探',message:'他拿出了信。'}]});
+    await trigger(root,'arrange');
+    assert.equal(record().plan.done,1);
+    assert.equal(record().plan.steps[0].sent,'第一段的手写稿。');
+    assert.equal(JSON.parse(record().plan.signature)[4],value('arc'));
+    assert.equal(value('draft'),'未发的第二条。');
+    assert.doesNotMatch(JSON.stringify(f.calls[1]),/只在岸边交谈|私聊专用标记|第二段的台词/);
+    page.dispose();
+    page=f.dock();await page.show();root=f.layers.at(-1).root;
+    assert.equal(value('switchEvent'),'1');
+    switchTo(root,2);assert.equal(value('draft'),'第二段的台词。');
+    await trigger(root,'removeEvent');
+    assert.equal(record().eventId,2);
+    input(root,'draft','改过的稿子。');
+    await trigger(root,'removeEvent');
+    assert.equal(record().eventId,2);
+    await trigger(root,'removeEvent');
+    assert.equal(record().eventId,1);
+    assert.deepEqual(record().otherEvents,[]);
+    assert.equal(field(root,'switchEvent').hidden,true);
+    assert.equal(value('draft'),'未发的第二条。');
+    assert.equal(record().plan.done,1);
+    assert.equal(value('arc'),'以后一起查清旧案');
+    f.ctx.chatId='demo-B';f.events.emit('CHAT_CHANGED');
+    assert.equal(value('arc'),'');
+    input(root,'arc','另一个聊天');
+    f.ctx.chatId='demo-A';f.events.emit('CHAT_CHANGED');
+    assert.equal(value('arc'),'以后一起查清旧案');
+    assert.equal(f.calls.length,2);
+    assert.equal(f.sent.length,1);
+    page.dispose();
+});
+
+test('提炼与讨论均须采用才更新，未定方案不能换事件；只改当前事件不会重写长线',async t=>{
+    const f=fixture(t),page=f.dock();
+    await page.show();
+    const {root}=f.layers[0];
+    input(root,'note','先定长线，再看当下。');
+    f.answers.push({action:'brief',reply:'看这份。',arc:'一起查旧案',outline:'重逢',rounds:3});
+    await trigger(root,'ask');
+    assert.match(field(root,'offerBody').textContent,/长线剧情.*一起查旧案.*当前事件.*重逢/);
+    assert.equal(record().arc,'');
+    await trigger(root,'later');await trigger(root,'newEvent');
+    assert.match(field(root,'status').textContent,/待定/);
+    await trigger(root,'review');await trigger(root,'accept');
+    assert.equal(record().arc,'一起查旧案');
+    assert.equal(record().direction,'重逢');
+    f.answers.push({action:'brief',arc:'提前收尾'});
+    await trigger(root,'plan');await trigger(root,'reject');
+    assert.equal(record().arc,'一起查旧案');
+    f.answers.push({action:'brief',outline:'河畔相遇'});
+    await trigger(root,'plan');await trigger(root,'accept');
+    assert.equal(record().direction,'河畔相遇');
+    assert.equal(record().arc,'一起查旧案');
+    assert.equal(record().rounds,'3');
+    f.answers.push({action:'brief',arc:'这个提案会过期'});
+    await trigger(root,'plan');
+    f.ctx.chat[0].mes='已变更的正文。';
+    await trigger(root,'accept');
+    assert.equal(record().offer,null);
+    assert.equal(record().arc,'一起查旧案');
+    assert.match(field(root,'status').textContent,/变化/);
+    assert.equal(f.calls.length,4);
+    assert.equal(f.sent.length,0);
+    page.dispose();
+});
+
+test('其他事件改长线后保留旧预览文本、拒绝自动发出；临场不带其他事件资料',async t=>{
+    const f=fixture(t),page=f.dock();
+    await page.show();
+    const {root}=f.layers[0];
+    input(root,'arc','旧长线');
+    input(root,'direction','桥边偶遇');
+    f.answers.push({message:'她走近石桥。'});
+    await trigger(root,'preview');
+    await trigger(root,'newEvent');
+    input(root,'direction','第二件事独有的设定');
+    input(root,'arc','改后的长线');
+    switchTo(root,1);
+    assert.equal(field(root,'draft').value,'她走近石桥。');
+    assert.equal(record().anchor,'stale');
+    await trigger(root,'once');
+    assert.match(field(root,'status').textContent,/重新预览/);
+    assert.equal(f.calls.length,1);
+    f.answers.push({message:'她重新走近石桥。'});
+    await trigger(root,'preview');
+    const prompt=JSON.stringify(f.calls.at(-1));
+    assert.match(prompt,/改后的长线.*桥边偶遇/);
+    assert.doesNotMatch(prompt,/旧长线|第二件事独有/);
+    assert.equal(f.sent.length,0);
+    assert.equal(field(root,'draft').value,'她重新走近石桥。');
+    page.dispose();
+});
+
+test('待确认的发送不能靠新建事件或清除计划绕过',async t=>{
+    const f=fixture(t);
+    oldPlan({line:'已发？',count:1});
+    const page=f.dock();await page.show();
+    const {root}=f.layers[0];
+    const before=record();
+    for(const action of ['newEvent','resetPlan','resetPlan']) {
+        await trigger(root,action);
+        assert.match(field(root,'status').textContent,/核对/);
+        assert.deepEqual(record(),before);
+    }
+    assert.equal(f.calls.length+f.sent.length,0);
+    page.dispose();
+});
+
+test('配额不足、存档损坏或其他窗口修改，不丢原事件和计划，不继续发消息',async t=>{
+    const f=fixture(t);
+    oldPlan();
+    const page=f.dock();await page.show();
+    const {root}=f.layers[0];
+    const before=record(),original=globalThis.localStorage;
+    globalThis.localStorage={getItem:k=>original.getItem(k),setItem:()=>{throw Error('quota');}};
+    try {
+        for(const name of ['newEvent','copyArc','clear','clear','resetPlan','resetPlan']) await trigger(root,name);
+        assert.match(field(root,'status').textContent,/未保存/);
+        assert.equal(field(root,'arc').value,'');
+        assert.equal(field(root,'direction').value,before.direction);
+        assert.match(field(root,'thread').textContent,/私聊专用标记/);
+        assert.equal(field(root,'board').querySelectorAll('.yd-card').length,2);
+        assert.deepEqual(record(),before);
+    } finally {globalThis.localStorage=original;}
+    const other=JSON.stringify({...before,arc:'另一窗口的更改'});
+    localStorage.setItem(key('demo-A'),other);
+    await trigger(root,'newEvent');await trigger(root,'once');
+    assert.match(field(root,'status').textContent,/另一窗口/);
+    assert.equal(localStorage.getItem(key('demo-A')),other);
+    const bad='{"otherEvents":[null]}';
+    localStorage.setItem(key('bad'),bad);
+    f.ctx.chatId='bad';f.events.emit('CHAT_CHANGED');
+    input(root,'direction','不能覆盖');
+    await trigger(root,'newEvent');await trigger(root,'preview');
+    assert.match(field(root,'status').textContent,/无法读取/);
+    assert.equal(localStorage.getItem(key('bad')),bad);
+    assert.equal(f.calls.length+f.sent.length,0);
+    page.dispose();
+});

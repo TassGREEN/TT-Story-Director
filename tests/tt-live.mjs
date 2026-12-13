@@ -14,7 +14,7 @@ function check(ok) {
 }
 
 let step='启动';
-async function verify(dir,requireShared,requireMemory,requireCorrection) {
+async function verify(dir,requireShared,requireMemory,requireCorrection,requireInspection,requirePlugins) {
     check(dir && isAbsolute(dir));
     const child=spawn(process.execPath,[fileURLToPath(new URL('../bridge/server.mjs',import.meta.url)),'--dir',dir],
         {stdio:['pipe','pipe','ignore'],windowsHide:true});
@@ -51,12 +51,20 @@ async function verify(dir,requireShared,requireMemory,requireCorrection) {
         const plugin=await read('tt_inspect',{id:basename(dir)===LEGACY_ID.split('/').at(-1)?LEGACY_ID:ID});
         check(plugin.enabled && plugin.entry && plugin.marker && plugin.version===VERSION && !plugin.issues.length);
         const report={version:VERSION,mode,discovered:tools.length,granted:granted.length,builtin:status.director.source==='builtin'};
+        if(requirePlugins) {
+            report.formatSources={};
+            for (const [name,folder] of [['helper','JS-Slash-Runner'],['template','ST-Prompt-Template']]) {
+                const state=await read('tt_inspect',{id:'third-party/'+folder});
+                report.formatSources[name]=Boolean(state.enabled && state.entry && state.marker && !state.issues.length);
+            }
+        }
         if(permits(mode,'debug')) {
-            const {session,connection,restartReady,assistantAccess,correctionAccess}=await read('tt_workspace');
+            const {session,connection,restartReady,assistantAccess,correctionAccess,inspectionAccess}=await read('tt_workspace');
             check(session.registered===CATALOG.length && !session.failed.length);
             report.registered=session.registered;
             report.restartReady=typeof restartReady==='boolean'?restartReady:null;
             report.correctionAccess=typeof correctionAccess==='boolean'?correctionAccess:null;
+            report.inspectionAccess=typeof inspectionAccess==='boolean'?inspectionAccess:null;
             if(assistantAccess) report.assistantAccess=Object.fromEntries(['storage','summaries','originals','automatic'].map(k=>{
                 check(typeof assistantAccess[k]==='boolean');
                 return [k,assistantAccess[k]];
@@ -76,6 +84,10 @@ async function verify(dir,requireShared,requireMemory,requireCorrection) {
         if(requireMemory) check(report.assistantAccess && Object.values(report.assistantAccess).every(Boolean));
         step='按楼校正授权（仅读权限，不读取角色聊天或调用工具）';
         if(requireCorrection) check(report.correctionAccess===true);
+        step='按楼排查授权（不读取角色聊天或调用工具）';
+        if(requireInspection) check(report.inspectionAccess===true);
+        step='酒馆助手与提示词模板接口（仅检查加载标记和接口存在性）';
+        if(requirePlugins) check(Object.values(report.formatSources).every(Boolean));
     } finally {
         clearTimeout(timer);
         child.stdin.end();
@@ -85,14 +97,13 @@ async function verify(dir,requireShared,requireMemory,requireCorrection) {
 
 try {
     const args=process.argv.slice(2);
-    const shared=args.includes('--require-shared');
-    if(shared) args.splice(args.indexOf('--require-shared'),1);
-    const memory=args.includes('--require-memory');
-    if(memory) args.splice(args.indexOf('--require-memory'),1);
-    const correction=args.includes('--require-correction');
-    if(correction) args.splice(args.indexOf('--require-correction'),1);
+    const flags=['shared','memory','correction','inspection','format-plugins'].map(name=>{
+        const i=args.indexOf('--require-'+name);
+        if(i>=0) args.splice(i,1);
+        return i>=0;
+    });
     check(!args.length || (args.length===2 && args[0]==='--dir'));
-    await verify(args[1]??installed,shared,memory,correction);
+    await verify(args[1]??installed,...flags);
 } catch {
     console.error('实机只读验收未通过：'+step+'。请检查 TT、版本、安装目录和现有调试桥权限。');
     process.exitCode=1;

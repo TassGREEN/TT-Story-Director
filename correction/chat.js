@@ -12,9 +12,9 @@ export function room(ctx) {
     return JSON.stringify([avatar,chatId]);
 }
 
-export function idle(ctx,host,busy) {
-    insist(room(ctx),'请先打开要校正的角色单聊，暂不支持群聊。');
-    insist(typeof ctx.saveChat==='function','当前酒馆无法保存聊天，未执行校正。');
+export function idle(ctx,host,busy,readOnly=false) {
+    insist(room(ctx),'请先打开角色单聊，暂不支持群聊。');
+    if(!readOnly) insist(typeof ctx.saveChat==='function','当前酒馆无法保存聊天，未执行校正。');
     const swipe=ctx.swipe?.state?.();
     insist(!busy() && !host.isChatSaving && !host.canSubmitAgentGuidance?.('x') &&
         (!swipe || swipe==='none') && !globalThis.document?.querySelector?.(

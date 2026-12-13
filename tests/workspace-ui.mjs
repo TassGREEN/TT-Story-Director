@@ -289,6 +289,9 @@ test('助手选择沿用原有授权，目录读取标记单独确认；只读�
     assert.match(node.textContent,/角色、预设与世界书/);
     assert.match(node.textContent,/外观、排版与性能/);
     const fix=Array.from(node.querySelectorAll('.tool-option')).find(label=>label.textContent.includes('按楼校正回复'));
+    const inspect=Array.from(node.querySelectorAll('.tool-option')).find(label=>label.textContent.includes('按楼排查格式'));
+    assert.match(inspect.textContent,/授权后直读/);
+    assert.equal(inspect.querySelector('input').checked,false);
     assert.match(fix.textContent,/授权后直改/);
     assert.equal(fix.querySelector('input').checked,false);
     fix.querySelector('input').click();
@@ -301,9 +304,10 @@ test('助手选择沿用原有授权，目录读取标记单独确认；只读�
     assert(!enabled.some(label=>label.textContent.includes('授权后直读')));
     const memory=node.querySelectorAll('.memory-panel .tool-option input');
     assert.equal(memory.length,2);
+    inspect.querySelector('input').click();
     memory[0].click();
     node.querySelector('button[aria-label="选用只读工具"]').click();
-    assert(memory[0].checked && !memory[1].checked);
+    assert(memory[0].checked && !memory[1].checked && inspect.querySelector('input').checked);
     assert.deepEqual(profile.tools.allow,[toolId('tt_status')]);
 });
 

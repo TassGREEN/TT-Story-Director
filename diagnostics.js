@@ -1,4 +1,4 @@
-import { checkedTool, FIX_TOOL } from './catalog.js';
+import { checkedTool, FIX_TOOL, CHECK_TOOL } from './catalog.js';
 import { BRIDGE_TOOLS, BridgeFault, checkBridgeTool, permits, captureSetter } from './bridge/contract.js';
 import { changeSetting, readSettings } from './bridge/plugin-settings.js';
 import { logDetails, nativeCall, runScript } from './bridge/probes.js';
@@ -13,7 +13,7 @@ const ttEvents = [
     'MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_SWIPED','MESSAGE_DELETED',
     'PRESET_CHANGED','CONNECTION_PROFILE_LOADED','WORLD_INFO_ACTIVATED','TOOL_CALLS_PERFORMED',
 ];
-const knownEvents = new Set([...ttEvents,...BRIDGE_TOOLS.map(t=>t.name),FIX_TOOL,'bridge_read','bridge_debug','bridge_full',
+const knownEvents = new Set([...ttEvents,...BRIDGE_TOOLS.map(t=>t.name),FIX_TOOL,CHECK_TOOL,'bridge_read','bridge_debug','bridge_full',
     'bridge_connected','bridge_disconnected','workbench_ready','session_started','session_ended']);
 const sources = ['ui','agent','codex','tt','system'];
 const states = ['ok','error','start','cancelled'];
@@ -152,7 +152,7 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         const confirm=(prompt,commit)=>review(tool,args,meta,prompt,commit);
         const controls={api,host,extensions,context,jobs,review:confirm,source,getTools,loadWorld,loadPower,
             connections,restartReady:external?restartReady:null,memoryCapabilities:external?sessionMemory?.capabilities:null,
-            correctionAccess:external?corrections?.authorized:null,
+            storyAccess:external?corrections?.access:null,
             signal:signal??new AbortController().signal,markReload:()=>{reloadRequired=true;},
             read:(op,params)=>execute(op,params,meta)};
         record(name,source,'start');
@@ -180,6 +180,10 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
                 case 'tt_chat_send': result=await sendChat(controls,args); break;
                 case 'tt_native': result=await nativeCall(controls,args); break;
                 case 'tt_run_script': result=await runScript(controls,args); break;
+                case CHECK_TOOL:
+                    if(!session || !corrections) throw new DiagnosticError('仅限原生助手按楼排查。');
+                    result=await corrections.invokeCheck(args,meta);
+                    break;
                 case FIX_TOOL:
                     if(!session || !corrections) throw new DiagnosticError('仅限原生助手按楼校正。');
                     result=await corrections.invoke(args,meta);

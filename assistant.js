@@ -1,7 +1,7 @@
 import {createSessions,userText} from './sessions.js';
 import {renderMessage,loadMarkdown} from './transcript.js';
 import {allowed} from './profile.js';
-import {toolId,FIX_TOOL} from './catalog.js';
+import {toolId,FIX_TOOL,CHECK_TOOL} from './catalog.js';
 import {el,div,text,flag,btn,compactBtn,icon,hint,row,spread,empty,search,time,appError} from './elements.js';
 
 export function createAssistant(services,ui) {
@@ -161,7 +161,7 @@ export function createAssistant(services,ui) {
         welcome.replaceChildren(div('seal',icon('feather')),el('h1','','想在酒馆里做点什么？'),
             hint(ready?'沿用应用内助手的模型和历史。授权按楼校正后，可以直接指定角色回复进行修改。':'先在原生 A 抽屉选择助手模型。插件管理和诊断无需模型。'),
             div('quick-grid',
-                option('edit','按楼校正',allowed(profile).includes(toolId(FIX_TOOL))?'也可以直接说“修第 37 楼的格式”':'按 # 楼号修复角色回复',openCorrection),
+                option('edit','按楼校正',allowed(profile).includes(toolId(CHECK_TOOL))?'问“第 37 楼状态栏怎么没了”或点此检查':allowed(profile).includes(toolId(FIX_TOOL))?'也可以直接说“修第 37 楼的格式”':'按 # 楼号检查或修复角色回复',openCorrection),
                 option('pulse','排查运行问题','查看错误、事件和请求耗时',()=>go('diagnostics')),
                 option('grid','检查插件','核对版本、依赖和启用状态',()=>go('plugins')),
                 option('tools',count?'分析环境':'连接助手工具',count?'请助手检查可用接口':'选择助手可以调用的功能',()=>{

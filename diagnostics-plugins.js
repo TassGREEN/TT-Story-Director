@@ -21,6 +21,16 @@ const validName = value => typeof value === 'string' && !/[\x00-\x1f\\:?&#<>]/.t
 const safeList = value => Array.isArray(value) ? value.filter(validName).slice(0,100) : [];
 const byId = id => globalThis.document?.getElementById(id);
 export const hasBai = () => globalThis.STBaiBaiBook?.apiVersion === 1 && typeof globalThis.STBaiBaiBook.getHistory === 'function';
+export const HELPER='third-party/JS-Slash-Runner', TEMPLATE='third-party/ST-Prompt-Template';
+// Probe readiness without invoking the APIs or a getter. Resolution is lazy:
+// the extensions can load after us, get disabled, or be missing altogether.
+export function formatSource(id) {
+    try {
+        const [name,method]=id===HELPER?['TavernHelper','getTavernRegexes']:['EjsTemplate','getFeatures'];
+        const source=Object.getOwnPropertyDescriptor(globalThis,name)?.value;
+        return source && typeof Object.getOwnPropertyDescriptor(source,method)?.value==='function'?source:null;
+    } catch {return null;}
+}
 // The embedded engine deliberately shares this DOM ID but isn't evidence that
 // the independently installed plugin was actually loaded by TT.
 export const hasDirector = () => {
@@ -82,6 +92,7 @@ export function inspectPlugin(extensions,id) {
     if(duplicate && enabled) issues.push('两份砚台均已启用，当前由 TT-Workbench 提供工作台。');
     const marker = own ? globalThis.__ttWorkbenchInstalled === true
         : id === 'third-party/ST-BaiBai-Book' ? hasBai()
+        : id===HELPER || id===TEMPLATE ? Boolean(formatSource(id))
         : id === LEGACY_ID && !duplicate ? hasDirector() : null;
     if (enabled && entry && marker === false) issues.push('入口已加载，但未检测到运行标记');
     const canToggle = Boolean(!own && raw && scope !== 'unknown' &&

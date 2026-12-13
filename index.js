@@ -1,4 +1,4 @@
-import { registerTools,toolId,FIX_TOOL } from './catalog.js';
+import { registerTools,toolId,FIX_TOOL,CHECK_TOOL } from './catalog.js';
 import { createDiagnostics } from './diagnostics.js';
 import { deferToPrimary,listPlugins } from './diagnostics-plugins.js';
 import { createBridge } from './bridge/client.js';
@@ -58,7 +58,7 @@ function start(extensions,tt) {
     const working=()=>busy() || tt.isChatSaving || tt.canSubmitAgentGuidance?.('x') ||
         directorStatus().busy || diagnostics.isWorking() || corrections.busy;
     const connections=createConnections({api,context,busy:()=>working() || sessionMemory.busy});
-    const corrections=createCorrections({api,context,host:tt,connections,
+    const corrections=createCorrections({api,context,host:tt,connections,extensions,
         busy:()=>busy() || directorStatus().busy || diagnostics.isWorking() || sessionMemory.busy,
         record:(...args)=>diagnostics.record(...args),
         notify:(message,bad)=>{
@@ -84,7 +84,8 @@ function start(extensions,tt) {
                 } catch { /* A missing plugin catalogue should not drop the notes. */ }
             }
             if(ids.includes(toolId('tt_workspace'))) facts.push('资源、连接和显示状态可用 tt_workspace 核对。');
-            if(ids.includes(toolId(FIX_TOOL))) facts.push('用户明确要求修指定楼或最新角色回复时可用 tt_fix_reply；默认只修格式，按原楼号保存。');
+            if(ids.includes(toolId(CHECK_TOOL))) facts.push('问某楼或最新回复的格式、状态栏和模板显示问题时用 tt_check_reply 只读排查；只问原因就不改。');
+            if(ids.includes(toolId(FIX_TOOL))) facts.push('仅当用户明确要求修指定楼或最新角色回复时可用 tt_fix_reply；默认只修格式，按原楼号保存。');
             return facts.join('\n');
         },
     });
@@ -96,7 +97,7 @@ function start(extensions,tt) {
         return !(working() || sessionMemory.busy || activeRuns.length || savingProfile(api) || panel?.pending ||
             composer.value.length || document.querySelector('.ttia-composer textarea')?.value.length ||
             document.getElementById('file_form_input')?.files?.length ||
-            document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea, #yd-story-director [data-f=instruction][data-unsaved=true]'));
+            document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea, #yd-story-director[data-unsaved=true], #yd-story-director [data-f=instruction][data-unsaved=true]'));
     }
     const services={
         api,context,busy,tt,connections,sessionMemory,corrections,

@@ -104,10 +104,11 @@ export function showSummary(body,spec,plan,comparison=null) {
         section.append(node('p',String(value||placeholder||'已清空')));
         body.append(section);
     };
+    detail('arc','长线剧情 · 本聊天所有事件共用');
+    detail('direction','当前事件','待商量');
+    detail('rounds','本事件轮数','待商量');
     detail('actor','代写人');
-    detail('rounds','总轮数','待商量');
-    detail('direction','剧情大纲','待商量');
-    detail('requirements','额外要求');
+    detail('requirements','本事件要求');
     if (!plan) return;
     const changed=comparison?.offer.changed;
     const onlyEdits=comparison?.offer.action==='edit' && comparison?.previous;
@@ -138,6 +139,7 @@ export function showOffer(el,offer,active,previous) {
     const edited=offer.action==='edit' && previous;
     el.offerTitle.textContent=edited?'采用这次修改？':plan?'采用这份逐轮计划？':'采用这些设定？';
     el.offerInfo.textContent=edited?'修改第 '+offer.changed.join('、')+' 轮，其他轮次保持不变。'
+        :plan && previous && previous.done===previous.steps.length?'采用将替换本事件已完成的计划。想保留它，请先「不采用」再点「新事件」。'
         :plan?'共 '+plan.steps.length+' 轮 · '+(plan.done?'保留已完成的 '+plan.done+' 轮':'展开各轮查看候选')
         :previous?'仅更新设定，原候选不会自动重排。':'只确认设定，之后可直接对导演说“按这个排”。';
     el.offerCost.textContent='已请求模型 '+offer.calls+' 次 · 采用不再调用，也不发送消息';

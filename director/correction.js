@@ -1,4 +1,4 @@
-import {options,labels,MODES} from '../correction/targets.js';
+import {options,labels,MODES,selectFloors} from '../correction/targets.js';
 import {room} from '../correction/chat.js';
 
 const controls=String.raw`
@@ -12,13 +12,18 @@ const controls=String.raw`
   <label data-f="refLabel">参考楼号（可选）<input data-f="reference" inputmode="numeric" maxlength="8" placeholder="自动找相邻回复" autocomplete="off"></label>
 </div>
 <small data-f="targets" role="status"></small>
+<div class="yd-row yd-wrap">
+  <small class="yd-grow">本机排查标签、酒馆助手、提示词模板与近期相关前端告警。不执行脚本，不请求模型。</small>
+  <button data-f="check" type="button">只检查</button>
+</div>
+<section class="yd-stack yd-fix-result" data-f="inspection" aria-live="polite" hidden></section>
 <div class="yd-fix-modes" data-f="modes" role="group" aria-label="校正类型"></div>
 <small data-f="description"></small>
 <label><span data-f="label">补充要求（可选）</span>
   <textarea data-f="instruction" rows="3" maxlength="500" placeholder="例如：正文包在 story 标签内，对话单独成段。"></textarea>
 </label>
 <div class="yd-row yd-wrap">
-  <small class="yd-grow">简单标签在本机修复，其余最多请求共用模型 1 次。</small>
+  <small class="yd-grow">校正会直接改所选楼层。简单标签在本机修复，其余最多请求共用模型 1 次。</small>
   <button class="yd-action" data-f="run" type="button">校正并保存</button>
 </div>
 <section class="yd-stack yd-fix-result" data-f="result" hidden>
@@ -84,19 +89,74 @@ export function correctionPanel(node,host,isWorking) {
         el.instruction.placeholder=format?'例如：正文包在 story 标签内，对话单独成段。':'例如：只改第二段，保留名字和地名。';
         for(const [id,button] of buttons) button.setAttribute('aria-pressed',String(mode===id));
     }
+    let checking=null;
+    function clearCheck() {
+        checking?.abort();
+        checking=null;
+        el.inspection.replaceChildren();
+        el.inspection.hidden=true;
+        el.check.textContent='只检查';
+    }
     function preview() {
-        let ready=false;
+        let ready=false,readable=false;
         try {
             const ctx=host.context();
             if(!room(ctx)) throw Error('请先打开角色单聊。');
-            const {ids,skipped}=options(ctx.chat,args());
-            el.targets.textContent='将直接修改 '+labels(ids)+' 的当前版本'+(skipped.length?' · 跳过 '+labels(skipped):'')+'。';
+            const {ids,skipped}=selectFloors(ctx.chat,el.floors.value);
+            readable=true;
+            el.targets.textContent='已选 '+labels(ids)+' 的当前版本'+(skipped.length?' · 跳过 '+labels(skipped):'')+'。';
+            options(ctx.chat,args());
             ready=true;
-        } catch(e) {el.targets.textContent=e.message;}
+        } catch(e) {el.targets.textContent=(readable?el.targets.textContent+'校正：':'')+e.message;}
         el.targets.dataset.invalid=String(!ready);
-        el.run.disabled=!ready || isWorking() || service.busy;
+        el.check.disabled=!readable || !service.inspect || Boolean(checking) || isWorking() || service.busy;
+        el.run.disabled=!ready || Boolean(checking) || isWorking() || service.busy;
     }
+    function showCheck({results,note,warnings}) {
+        for(const {floor,body,helper,regex,template} of results) {
+            const item=document.createElement('details'),title=document.createElement('summary');
+            item.open=floor===results[0].floor;
+            title.textContent='#'+floor+' · '+body;
+            item.append(title);
+            for(const line of [helper,regex,template]) {
+                const p=document.createElement('p');
+                p.textContent=line;
+                item.append(p);
+            }
+            el.inspection.append(item);
+        }
+        for(const text of [warnings,note]) if(text) {
+            const p=document.createElement('small');
+            p.textContent=text;
+            el.inspection.append(p);
+        }
+    }
+    el.check.onclick=async event=>{
+        if(!event.isTrusted || el.check.disabled || !node.isConnected || node.hidden) return;
+        if(room(host.context())!==key) {refresh();return;}
+        clearCheck();
+        const task=checking=new AbortController();
+        preview();
+        el.check.textContent='检查中…';
+        try {
+            const result=await service.inspect(el.floors.value,task.signal);
+            if(task.signal.aborted) return;
+            el.inspection.dataset.bad='false';
+            showCheck(result);
+        } catch(e) {
+            if(task.signal.aborted) return;
+            el.inspection.dataset.bad='true';
+            el.inspection.textContent=e.message || '本次无法核对，未修改。';
+        } finally {
+            if(!task.signal.aborted) {
+                checking=null;el.check.textContent='只检查';
+                el.inspection.hidden=false;
+                preview();
+            }
+        }
+    };
     function refresh() {
+        clearCheck();
         const current=room(host.context());
         if(current!==key) {
             key=current;mode='format';
@@ -127,9 +187,10 @@ export function correctionPanel(node,host,isWorking) {
         buttons.set(id,button);
         el.modes.append(button);
     }
-    el.latest.onclick=()=>{el.floors.value='最新';preview();};
-    el.recent.onclick=()=>{el.floors.value='最近3条';preview();};
-    el.floors.oninput=el.reference.oninput=preview;
+    el.latest.onclick=()=>{el.floors.value='最新';clearCheck();preview();};
+    el.recent.onclick=()=>{el.floors.value='最近3条';clearCheck();preview();};
+    el.floors.oninput=()=>{clearCheck();preview();};
+    el.reference.oninput=preview;
     el.instruction.oninput=()=>{
         el.instruction.dataset.unsaved=String(Boolean(el.instruction.value.trim()));
         preview();
@@ -145,7 +206,7 @@ export function correctionPanel(node,host,isWorking) {
         } catch {if(seq===version) el.diff.textContent='无法显示对照。';}
     };
     async function run(event,undo=false) {
-        if(!event.isTrusted || isWorking() || service.busy || !node.isConnected || node.hidden) return;
+        if(!event.isTrusted || checking || isWorking() || service.busy || !node.isConnected || node.hidden) return;
         if(room(host.context())!==key) {refresh();return;}
         try {
             const result=await service.run(undo?{action:'undo'}:args());
@@ -161,5 +222,5 @@ export function correctionPanel(node,host,isWorking) {
     el.stop.onclick=()=>service.stop();
     const unsubscribe=service.subscribe(refresh);
     refresh();
-    return {refresh,dispose(){version++;unsubscribe();}};
+    return {refresh,dispose(){version++;clearCheck();unsubscribe();}};
 }

@@ -139,7 +139,7 @@ async function checkMemory({load,w,path,api,sessions,shared,generated,profile}) 
 
 // Use a real mounted chat and JSONL persistence. Neither a provider nor an
 // installation is involved. One local repair and one replayed patch share a save.
-async function checkCorrection({fixture,tt,w,ctx,callback,generated,service,runId,sessionId}) {
+async function checkCorrection({fixture,tt,w,ctx,callback,inspect,generated,service,runId,sessionId}) {
     const file='offline-correction';
     const content=['<story>参考正文绝不能发出。</story>','历史玩家','<story>桥上有雨。','另一条玩家','他推门而入。'];
     const msgs=content.map((mes,i)=>({name:i%2?'User':'Other',mes,is_user:!!(i%2),is_system:false,
@@ -153,6 +153,41 @@ async function checkCorrection({fixture,tt,w,ctx,callback,generated,service,runI
     assert.equal(ctx().chat.length,5);
     const before=generated.length;
     const meta={target:{kind:'session',sessionId},runId,signal:new w.AbortController().signal};
+    const stored=fixture.chatFiles.get(file),mounted=json(ctx().chat);
+    // Stub just the extensions' public read APIs, not TT's context, Session
+    // or tool dispatcher. Nothing from the installed plugins is loaded here.
+    const previousHelper=w.TavernHelper,previousEjs=w.EjsTemplate,calls=[];
+    const priorSettings=ctx().extensionSettings.tavern_helper;
+    let checked;
+    try {
+        ctx().extensionSettings.tavern_helper={render:{enabled:true,depth:2,depth_ignore_hidden:true}};
+        w.TavernHelper={
+            getTavernRegexes({type}) {calls.push(type);return [];},
+            isCharacterTavernRegexesEnabled:()=>true,
+            formatAsTavernRegexedString:()=>calls.push('forbidden'),
+        };
+        w.EjsTemplate={
+            getFeatures() {calls.push('features');return {enabled:true,render_enabled:true,depth_limit:0};},
+            allVariables:()=>calls.push('forbidden'),evalTemplate:()=>calls.push('forbidden'),
+        };
+        checked=await inspect(Object.assign(Object.create(null),{floors:'2-4'}),meta);
+        assert.deepEqual(calls.sort(),['character','features','global']);
+        assert.match(checked.results[0].helper,/超出范围/);
+        assert.match(checked.results[0].template,/超出范围/);
+        assert.match(checked.results[1].template,/在范围内/);
+    } finally {
+        if(previousHelper===undefined) delete w.TavernHelper; else w.TavernHelper=previousHelper;
+        if(previousEjs===undefined) delete w.EjsTemplate; else w.EjsTemplate=previousEjs;
+        if(priorSettings===undefined) delete ctx().extensionSettings.tavern_helper;
+        else ctx().extensionSettings.tavern_helper=priorSettings;
+    }
+    assert.equal(checked.state,'checked');
+    assert.deepEqual(json(checked.ids),[2,4]);
+    assert.match(checked.results[0].body,/标签/);
+    assert.doesNotMatch(JSON.stringify(checked),/桥上有雨|参考正文|他推门|rank|另一个版本/);
+    assert.deepEqual(json(ctx().chat),mounted);
+    assert.equal(fixture.chatFiles.get(file),stored);
+    assert.equal(generated.length,before);
     const answer=await callback(Object.assign(Object.create(null),{floors:'2-4'}),meta);
     assert.equal(answer.state,'saved',answer.note);
     assert.deepEqual(json(answer.changed),[2,4]);
@@ -243,7 +278,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         },set(i){index.set.call(this,i);}});
         const api=w.__TAURITAVERN__.api;
         app=createDiagnostics({api,context:ctx,host:tt,getTools:()=>registration,
-            corrections:{invoke:(...args)=>fixer.invoke(...args)},
+            corrections:{invoke:(...args)=>fixer.invoke(...args),invokeCheck:(...args)=>fixer.invokeCheck(...args)},
             extensions:getModule('scripts/extensions.js').namespace,busy:()=>tt.isGenerating(),
             approve:prompt=>{log.push(prompt);return true;}});
         // Web Host accepts tool registration but has no model runner. Invoke the
@@ -262,7 +297,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
             return json(result);
         };
         const info=await run('tt_workspace');
-        assert.deepEqual(info.session,{registered:20,failed:[]});
+        assert.deepEqual(info.session,{registered:21,failed:[]});
         assert.deepEqual(info.capabilities,{openCharacter:true,selectPreset:true,setWorldbook:true,setTheme:true});
         assert.equal(info.counts.characters,2);
         assert.equal(info.counts.themes,2);
@@ -400,12 +435,12 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
             assert.equal(read().oai_settings.preset_settings_openai,presets.items[0].name);
             manager.modelTargets=[target];
             await (await shared.view()).apply(0);
-            const {FIX_TOOL,toolId}=(await load(path('catalog.js'))).namespace;
-            profile.tools.allow.push(toolId(FIX_TOOL));
+            const {FIX_TOOL,CHECK_TOOL,toolId}=(await load(path('catalog.js'))).namespace;
+            profile.tools.allow.push(toolId(FIX_TOOL),toolId(CHECK_TOOL));
             history.push({seq:3,runId:'fix_run',message:{role:'user',parts:[{type:'text',text:'修第2到4楼的格式'}]}});
             const {createCorrections}=(await load(path('correction/index.js'))).namespace;
             fixer=createCorrections({api:{agent:{sessions}},context:ctx,host:tt,busy:()=>tt.isGenerating(),connections:shared});
-            await checkCorrection({fixture,tt,w,ctx,callback:callbacks.get(FIX_TOOL),generated,service:fixer,
+            await checkCorrection({fixture,tt,w,ctx,callback:callbacks.get(FIX_TOOL),inspect:callbacks.get(CHECK_TOOL),generated,service:fixer,
                 runId:'fix_run',sessionId:session.id});
         } finally {api.llmConnections=previous;}
         assert.deepEqual(errors,[]);

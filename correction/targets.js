@@ -17,7 +17,7 @@ export const roleReply=m=>Boolean(m && !m.is_user && !m.is_system && !m.is_hidde
     !m.tool_call_id && !Array.isArray(m.tool_calls) && typeof m.mes==='string' && m.mes.trim());
 
 const syntax='请填酒馆楼号，如 37、37,39、37-43、最新或最近3条。';
-const tooMany='一次最多校正 '+MAX_FLOORS+' 条角色回复，请分批处理。';
+const tooMany='一次最多处理 '+MAX_FLOORS+' 条角色回复，请分批处理。';
 const normalize=s=>s.normalize('NFKC').replace(/[—–−~至到]/g,'-').replace(/[、,，;；和及与]/g,',');
 const digits='零一二三四五六七八九';
 function decimal(s) {
@@ -78,7 +78,7 @@ export function options(chat,{floors,mode='format',instruction='',reference}) {
 
 // Compare the entire requested set, not just a subset chosen by the assistant.
 // Resolve ranges exactly as in the UI, including the player/system skips.
-function verifyTargets(s,chat,opts,undo,denied) {
+function verifyTargets(s,chat,opts,undo,denied,checking=false) {
     const formats=new Set();
     const reference=(_,id)=>{formats.add(Number(id));return ' ';};
     // Keep a paragraph number or a reference out of the write set.
@@ -96,7 +96,9 @@ function verifyTargets(s,chat,opts,undo,denied) {
         .replace(/(?:上|这)1?(?:条|楼)|末[条楼]|最新(?:的)?(?:角色)?(?:回复|楼层?)/g,()=>{add('latest');return ' ';});
     for(const group of rest.matchAll(/(?:第)?#?\d+楼?(?:[,-](?:第)?#?\d+楼?)*/g)) {
         const part=group[0];
-        if(!/[第#楼]/.test(part) && !/(?:修|修复|改|校正|校对|整理|重写|优化|润色|撤销|回退)(?:下)?$/.test(rest.slice(0,group.index)) &&
+        const before=rest.slice(0,group.index);
+        if(checking && /(?:查|查查|看|检查|排查|诊断)(?:下)?$/.test(before)) {add(part);continue;}
+        if(!/[第#楼]/.test(part) && !/(?:修|修复|改|校正|校对|整理|重写|优化|润色|撤销|回退)(?:下)?$/.test(before) &&
             !/^(?:修|改|校正|校对)/.test(rest.slice(group.index+part.length))) continue;
         add(part);
     }
@@ -108,21 +110,35 @@ function verifyTargets(s,chat,opts,undo,denied) {
     insist(opts.ids.length===set.size && opts.ids.every(i=>set.has(i)),denied);
 }
 
+const directRequest=text=>normalize(String(text))
+    .replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|\x60[^\x60]*\x60/g,'…').replace(/\s/g,'');
+
+export function inspectionIntent(text,chat,opts) {
+    const denied='请明确要检查的回复，例如“第 37 楼的状态栏为什么没显示”。只检查，不改写。';
+    const s=directRequest(text);
+    insist(s && !/(?:别|不要|不用|不可|暂不|先不|不许|禁止|不能|无需|不必|不)(?:再|去|调用工具)?(?:查|看|读|检查|排查|诊断|调用)|不要调用|示例|举例|假如|假设|如果我说/u.test(s) &&
+        /(?:查|看|排查|诊断|分析|格式|排版|渲染|显示|状态栏|模板|正则|变量|前端|代码块|标签|样式|乱码|EJS)/iu.test(s),denied);
+    verifyTargets(s,chat,opts,false,denied,true);
+}
+
 // An agent call is not by itself an instruction to overwrite a story. Check
 // the actual user turn, without any appended branch or cross-session notes.
 export function userIntent(text,action,chat,opts) {
     const denied='没有在本轮用户请求中核对到相同操作和楼号。请直接说“修第 37 楼的格式”或在导演里指定。';
-    const s=normalize(String(text)).replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|\x60[^\x60]*\x60/g,'…').replace(/\s/g,'');
-    const protectedParts=s.replace(/(?:别|不要|不用|不许|不能)(?:改写|改变|改动|改|动|修改|碰)(?:正文|原文|字句|原句|剧情|内容|台词|人设|设定|对白|情节|变量|状态|结构|标签|格式|排版|其他|其它|别的|任何字)/g,'');
+    const s=directRequest(text);
+    const protectedParts=s.replace(/(?:别|不要|不用|不许|不能|不)(?:改写|改变|改动|改|动|修改|碰)(?:正文|原文|字句|原句|剧情|内容|台词|人设|设定|对白|情节|变量|状态|结构|标签|格式|排版|其他|其它|别的|任何字)/g,'');
     insist(!/预览|确认后|先问|先给我看|待.{0,3}确认|先.{0,5}别|暂时不|还没决定|怎么修|怎样修|怎么改|怎样改|怎么撤销|(?:只|先)(?:给|说|讲).{0,40}(?:方案|建议|思路|方法)|[吗么][。！!]*$|[?？]$/.test(protectedParts),denied);
-    insist(s && !/(?:别|不要|不用|不可|暂不|先不|不许|禁止|不能|无需|不必)(?:直接|真的|实际|再|立刻|马上|给我)?(?:改|修|动|写|执行|操作|提交|保存|校正|撤销|回退)|(?:只|先)(?:看|查|预览|给建议|出草稿|分析|检查)|(?:如何|怎么用|怎样用|能否|能不能|可不可以|有没有办法)|(?:草稿|不要落盘|只读|示例|举例|仅讨论|假如|假设|如果我说|不保存|不要调用)/u.test(protectedParts),denied);
+    insist(s && !/(?:别|不要|不用|不可|暂不|先不|不许|禁止|不能|无需|不必|不)(?:直接|真的|实际|再|立刻|马上|给我)?(?:改|修|动|写|执行|操作|提交|保存|校正|撤销|回退)|(?:只|先)(?:看|查|预览|给建议|出草稿|分析|检查)|(?:如何|怎么用|怎样用|能否|能不能|可不可以|有没有办法)|(?:草稿|不要落盘|只读|示例|举例|仅讨论|假如|假设|如果我说|不保存|不要调用)/u.test(protectedParts),denied);
+    // A symptom, a question about fixing something or a request to diagnose
+    // is not permission to modify the current swipe.
+    insist(!/为什么|为啥|为何|怎么|怎样|哪里|哪儿|原因|是不是|是否|诊断|分析|看看|排查|检查|查(?=下|看|一|第|#|\d|最近|最新)|只看|只查|需要修|修过|修完|校正过|改过|修改记录|[?？]/u.test(protectedParts),denied);
     const undo=/(?:撤销|撤回|回退|回滚|还原|改回|恢复原)/u.test(s);
     if(action==='undo') {
         insist(undo && (/校正|校对|修复|原文|原稿|修的/.test(s) ||
             /^(?:请|帮我)?(?:撤销|撤回|回退|回滚)(?:刚才|上次|上一批)?(?:的)?(?:修改|改动)?[。！!]*$/.test(s)),denied);
         return verifyTargets(s,chat,opts,true,denied);
     }
-    insist(!undo && /修|改|调|补|纠|校|润色|优化|整理|重排|重写|精简|压缩|排版|去掉|去除|去套话|去[掉除]?AI|替换|换成|格式.{0,5}(?:乱|坏|错|不对|崩)/iu.test(s),denied);
+    insist(!undo && /修(?!辞)|改|调整|补|纠|校正|校对|润色|优化|整理|重排|重写|精简|压缩|重新排版|排版一下|去掉|去除|去套话|去[掉除]?AI|替换|换成/iu.test(protectedParts),denied);
     if(opts.mode!=='format') {
         insist(!/格式|标签|排版/.test(protectedParts) &&
             !/(?:别|不|不要|不用|不能)(?:润色|改写|重写|(?:动|改|修改|碰)(?:正文|原文|原句|内容|字|文字))/.test(s),denied);

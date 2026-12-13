@@ -5,7 +5,7 @@ import {setImmediate as tick} from 'node:timers/promises';
 import {createCorrections} from '../correction/index.js';
 import {createDiagnostics} from '../diagnostics.js';
 import {withNotes} from '../sessions-branch.js';
-import {FIX_TOOL as fix,checkedTool,registerTools,toolId} from '../catalog.js';
+import {FIX_TOOL as fix,CHECK_TOOL as inspect,checkedTool,registerTools,toolId} from '../catalog.js';
 import {BRIDGE_TOOLS,checkBridgeTool,parseScript} from '../bridge/contract.js';
 import {connectionFixture} from './connection-fixture.mjs';
 
@@ -25,7 +25,7 @@ function fixture(t,opts={}) {
     const host={rerenderChatMessage:id=>updates.push(['rerender',id]),
         finalizeMessageContent:async(id,event)=>updates.push([event,id])};
     const ctx=Object.assign(f.ctx,{chat,characterId:0,characters:[{avatar:'role.png'}],chatId:'room1',chatMetadata:{},
-        eventSource:bus,eventTypes:Object.fromEntries(['CHAT_CHANGED','CHAT_LOADED','MESSAGE_UPDATED','MESSAGE_RECEIVED',
+        eventSource:bus,eventTypes:Object.fromEntries(['CHAT_CHANGED','CHAT_LOADED','MESSAGE_UPDATED','MESSAGE_RECEIVED','PRESET_CHANGED','SETTINGS_UPDATED',
             'MESSAGE_SENT','MESSAGE_EDITED','MESSAGE_SWIPED','MESSAGE_DELETED','GENERATION_STARTED'].map(k=>[k,k])),
         saveChat:async()=>{saves.push(structuredClone(chat));}});
     const originals=structuredClone(chat);
@@ -360,4 +360,123 @@ test('面板校正无需授权助手，使用同一忙锁和停止信号；打�
     f.corrections.dispose();
     assert.equal(f.bus.listenerCount('MESSAGE_UPDATED'),0);
     assert.deepEqual(f.corrections.view().undo,[]);
+});
+
+test('按楼排查独立授权，仅本轮 Session 可查、无 MCP/写作/引用旁路，允许只查不修',async t=>{
+    const f=fixture(t);
+    const entry=(await f.tools).find(item=>item.name===inspect);
+    assert(entry.sessionOnly && !entry.write && !entry.confirm && entry.ok);
+    const query=(args={floors:2},extra={})=>f.callbacks.get(inspect)(args,{...f.meta,...extra});
+    f.ask('第2楼怎么修格式');
+    await assert.rejects(query(),/授权/);
+    assert.throws(()=>checkedTool(inspect,{floors:2},true));
+    assert.throws(()=>checkBridgeTool(inspect,{floors:2},'full'));
+    assert.throws(()=>parseScript(inspect));
+    assert.equal(BRIDGE_TOOLS.some(t=>t.name===inspect),false);
+    f.profile.tools.allow.push(toolId(inspect));
+    const access=await f.diagnostics.execute('tt_workspace',{}, {source:'codex'});
+    assert.equal(access.inspectionAccess,true);
+    assert.equal((await f.diagnostics.execute('tt_workspace',{}, {source:'ui'})).inspectionAccess,undefined);
+    for(const source of ['ui','codex']) await assert.rejects(f.diagnostics.execute(inspect,{floors:2},{...f.meta,source}));
+    for(const extra of [{target:{kind:'chat'}},{target:{kind:'session'}},{target:{kind:'session',sessionId:'old'}},
+        {signal:AbortSignal.abort()},{runId:'other'}]) await assert.rejects(query({floors:2},extra));
+    for (const args of [{},{floors:-1},{floors:[2]},{floors:'2\n'},{floors:'2'.repeat(110)},
+        {floors:2,action:'fix'},{floors:2,mode:'custom'},{floors:2,path:'secret'},{floors:2,script:'code'}])
+        await assert.rejects(query(args));
+    for(const [text,extra] of [[withNotes('你好','检查第2楼')],['检查第2楼',{origin:{kind:'guidance'}}],
+        ['检查第2楼',{compaction:{}}],['查第4楼'],['检查第2楼',{message:{role:'assistant',parts:[{type:'text',text:'查第2楼'}]}}]]) {
+        f.ask(text,extra);
+        await assert.rejects(query());
+    }
+    f.ask('第2楼排版怎么错了，看看原因，不要修改');
+    const checked=await query();
+    assert.equal(checked.state,'checked');
+    assert.match(checked.results[0].body,/排版标签/);
+    assert.equal(f.corrections.view().state,'idle');
+    assert.equal(f.notices.length,0);
+    await assert.rejects(f.run({floors:2}),/楼号/);
+    f.profile.tools.deny.push(toolId(fix));
+    f.ask('查第2到4楼的显示问题');
+    const result=await query({floors:'2-4'});
+    assert.deepEqual(result.ids,[2,4]);
+    assert.deepEqual(result.skipped,[3]);
+    assert.deepEqual(result.results.map(row=>row.floor),[2,4]);
+    assert.doesNotMatch(JSON.stringify([result,checked,f.records,await f.diagnostics.execute('tt_events',{}, {source:'ui'})]),
+        /雨声|其他版本|正常参考|隐藏推理|私人状态|开了门|room1|role\.png|game>|slot|private/);
+    f.ask('修第2楼');
+    await assert.rejects(f.run({floors:2}),/授权/);
+    f.profile.tools.deny.push(toolId(inspect));
+    f.ask('检查第2楼');
+    await assert.rejects(query(),/授权/);
+    assert.deepEqual(f.chat,f.originals);
+    assert.equal(f.calls.length+f.saves.length+f.updates.length,0);
+    assert.equal(f.notices.length,2); // The two deliberately rejected writes, never the reads.
+    assert(f.notices.every(([,bad])=>bad));
+});
+
+test('只查当前版本：不加载冷备选、不依赖保存、不自动读日志，不会挤掉旧撤销记录',async t=>{
+    const f=fixture(t);
+    const check=f.callbacks.get(inspect);
+    f.profile.tools.allow.push(toolId(inspect));
+    let writes=0,read=0;
+    const sideEffect=()=>{writes++;throw Error('unexpected');};
+    const blocked={flushDebouncedChatSave:sideEffect,hydrateChatMessageSwipes:sideEffect,rerenderChatMessage:sideEffect,
+        finalizeMessageContent:sideEffect};
+    const host={...f.host},saveChat=f.ctx.saveChat;
+    Object.assign(f.host,blocked);
+    f.ctx.saveChat=undefined;
+    f.chat[2].tt_swipe_cold=true;f.chat[2].swipes[1]=null;
+    f.api.dev={frontendLogs:{list:()=>{read++;return [
+        {level:'error',target:'3p:ST-Prompt-Template',message:'SyntaxError: secret at https://private.invalid'},
+    ];}},backendLogs:{tail:sideEffect}};
+    f.ask('检查第2楼状态栏');
+    assert.equal((await check({floors:2},f.meta)).warnings,undefined);
+    assert.equal(read,0);
+    f.profile.tools.allow.push(toolId('tt_logs'));
+    const info=await check({floors:2},f.meta);
+    assert.match(info.warnings,/提示词模板 SyntaxError/);
+    assert.doesNotMatch(JSON.stringify(info),/secret|private|雨声|slot/);
+    assert.equal(read,1);
+    assert.equal(writes,0);
+    assert.equal(f.chat[2].tt_swipe_cold,true);
+    assert.equal(f.chat[2].swipes[1],null);
+    assert.equal(f.calls.length+f.saves.length,0);
+    delete f.host.flushDebouncedChatSave;
+    Object.assign(f.host,host);
+    f.ctx.saveChat=saveChat;
+    f.chat[2]=structuredClone(f.originals[2]);
+    f.ask('修第2楼');
+    await f.run({floors:2});
+    const before=f.corrections.view();
+    assert.deepEqual(before.undo,[2]);
+    const checked=await f.corrections.inspect(2);
+    assert.match(checked.results[0].body,/未见明显错配/);
+    assert.deepEqual(f.corrections.view(),before);
+    assert.equal(f.saves.length,1);
+});
+
+test('检查期间切聊天、换版本、编辑、撤权或取消即丢弃结果；不返回旧线索，不重试',async t=>{
+    for(const action of [f=>{f.ctx.chatId='other';},f=>{f.chat[2].swipe_id=0;},f=>{f.chat[2].mes='新的文本';},
+        f=>{f.profile.tools.deny.push(toolId(inspect));},f=>f.controller.abort(),f=>f.bus.emit('CHAT_CHANGED'),
+        f=>f.bus.emit('PRESET_CHANGED'),f=>f.off(),f=>{f.bus.emit('MESSAGE_SWIPED');},f=>f.corrections.dispose()]) {
+        const f=fixture(t);
+        f.profile.tools.allow.push(toolId(inspect),toolId('tt_logs'));
+        let calls=0;
+        f.api.dev={frontendLogs:{list:()=>{calls++;action(f);return [];}}};
+        f.ask('只查第2楼的格式');
+        await assert.rejects(f.callbacks.get(inspect)({floors:2},f.meta),undefined,String(action));
+        assert.equal(calls,1);
+        assert.equal(f.calls.length+f.saves.length+f.updates.length,0);
+    }
+});
+
+test('按楼排查遇到群聊、生成、非角色楼或已隐藏回复直接停止，不退回末楼',async t=>{
+    const f=fixture(t);
+    const check=()=>f.corrections.inspect(2);
+    f.ctx.groupId='group';await assert.rejects(check(),/单聊/);
+    f.ctx.groupId=null;f.change(state=>state.busy=true);await assert.rejects(check(),/生成/);
+    f.change(state=>state.busy=false);f.chat[2].is_hidden=true;await assert.rejects(check(),/#2/);
+    await assert.rejects(f.corrections.inspect(1),/#1/);
+    await assert.rejects(f.corrections.inspect(9),/超出/);
+    assert.equal(f.calls.length+f.saves.length,0);
 });

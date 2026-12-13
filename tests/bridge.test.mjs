@@ -83,6 +83,7 @@ test('无屏验收脚本只读：独立 MCP 进程遵守档位，不请求模型
     const app=createDiagnostics({...shared.options,getMode:()=>browser.mode,
         connections:{summary:async()=>({...await shared.connections.summary(),nativeSettingsAvailable:true})},
         sessionMemory:{capabilities:async()=>access},
+        corrections:{access:async()=>({correctionAccess:true,inspectionAccess:true})},
         restartReady:async()=>false,loadWorld:async()=>null,loadPower:async()=>null,
         getTools:()=>CATALOG.map(()=>({ok:true})),approve:()=>assert.fail('unexpected review')});
     const browser=createBridge({request:pageRequest(f),execute:async(name,args,meta)=>{
@@ -107,9 +108,12 @@ test('无屏验收脚本只读：独立 MCP 进程遵守档位，不请求模型
     assert.equal((await run()).mode,'read');
     assert.deepEqual(calls,['tt_status','tt_inspect']);
     browser.setMode('debug');
-    const report=await run('--require-shared','--require-memory');
+    const report=await run('--require-shared','--require-memory','--require-correction','--require-inspection','--require-format-plugins');
+    assert.deepEqual(report.formatSources,{helper:true,template:true});
+    assert.equal(report.inspectionAccess,true);
+    assert.equal(report.correctionAccess,true);
     assert.deepEqual(report.assistantAccess,access);
-    assert.deepEqual(calls,['tt_status','tt_inspect','tt_workspace','tt_events']);
+    assert.deepEqual(calls,['tt_status','tt_inspect','tt_inspect','tt_inspect','tt_workspace','tt_events']);
     assert.equal(report.connection.directorReady,true);
     assert.equal(report.restartReady,false);
     assert.equal(report.registered,CATALOG.length);

@@ -11,13 +11,18 @@ const html = `
 </nav>
 <div data-d="status" class="yd-status" role="status" aria-live="polite"></div>
 <main class="yd-page" data-page="talk">
+  <button type="button" class="yd-focus" data-d="focusOutline" data-work title="查看或编辑大纲">
+    <span data-d="focusArc"></span>
+    <span data-d="focusEvent"></span>
+    <b>编辑大纲</b>
+  </button>
   <div data-d="thread" class="yd-thread" role="log"></div>
   <div data-d="talkOffer" class="yd-row yd-wrap" hidden>
     <button data-d="review" data-work>查看待定方案</button>
     <small>未采用，仍可接着改。</small>
   </div>
   <label class="yd-sr" for="yd-note">给导演的消息</label>
-  <textarea id="yd-note" data-d="note" rows="3" placeholder="例：用六轮写完这段，最后才拿出信。直接帮我排好每轮候选。"></textarea>
+  <textarea id="yd-note" data-d="note" rows="3" placeholder="例：长线是查清旧案。这次只写桥边重逢，四轮，先别拆信。"></textarea>
   <div class="yd-row">
     <button data-d="clear" data-work class="yd-text">清空讨论</button>
     <button data-d="modelHint" type="button" data-work class="yd-grow yd-text yd-model-hint" data-tt-sensitive="true" aria-label="管理共用 API 连接">跟随助手</button>
@@ -25,26 +30,38 @@ const html = `
   </div>
 </main>
 <main class="yd-page" data-page="run" hidden>
+  <div class="yd-row yd-events" data-d="eventBar">
+    <strong data-d="eventName"></strong>
+    <select data-d="switchEvent" aria-label="切换当前事件" hidden></select>
+    <button type="button" data-work data-d="newEvent" title="保留长线和当前事件，另开一段">新事件</button>
+  </div>
   <details data-d="outline" class="yd-outline" open>
     <summary>剧情大纲与要求</summary>
     <div class="yd-stack">
+      <label>长线剧情 <small>本聊天共用，可留空</small>
+        <textarea data-d="arc" rows="2" maxlength="10000" placeholder="故事往哪走？例如：从重逢到一起查清旧案，最后才揭开写信人。"></textarea>
+      </label>
+      <label>当前事件
+        <textarea data-d="direction" rows="3" maxlength="10000" placeholder="这一段写到哪里就停？例如：桥边重逢，试探对方是否见过信。先不拆信。"></textarea>
+      </label>
       <details class="yd-tools">
-        <summary>从私聊导入（可选）</summary>
+        <summary>从讨论提炼或复制大纲</summary>
         <div class="yd-row yd-wrap">
           <button data-d="plan" data-work>提炼大纲 · 1 次请求</button>
-          <button data-d="use" data-work>复制上条 · 本地</button>
+          <button data-d="use" data-work>复制上条到当前事件</button>
+          <button data-d="copyArc" data-work>复制当前事件到空白长线</button>
         </div>
       </details>
-      <label>长线大纲<textarea data-d="direction" rows="4" placeholder="从哪里开始，想经历哪些变化，最后走到哪一步？可直接填写或从私聊提炼。"></textarea></label>
-      <label>额外要求（可选）<textarea data-d="requirements" rows="2" placeholder="例如：前 3 轮只试探，最后才拿出信。别替对方回答。"></textarea></label>
+      <label>本事件要求（可选）<textarea data-d="requirements" rows="2" maxlength="10000" placeholder="例如：先聊两句近况，别替对方回答。"></textarea></label>
       <div class="yd-grid">
         <label>代写谁<input data-d="actor" maxlength="80" placeholder="当前玩家"></label>
-        <label>总轮数（1–50）<input data-d="rounds" type="number" min="1" max="50" value="10"></label>
+        <label>本事件轮数（1–50）<input data-d="rounds" type="number" min="1" max="50" value="10"></label>
       </div>
       <div class="yd-row yd-wrap">
         <button data-d="arrange" class="yd-action" data-work>生成逐轮计划</button>
         <small data-d="arrangeInfo">先排好每轮的目标和候选消息，不会发送。</small>
       </div>
+      <button type="button" data-d="removeEvent" class="yd-text" data-work hidden>删除当前事件的导演记录</button>
     </div>
   </details>
   <div data-d="boardBar" class="yd-row yd-wrap" hidden>

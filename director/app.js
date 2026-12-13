@@ -10,6 +10,7 @@ import { resolvePending, deleteRound } from './plan-actions.js';
 import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
 import { HISTORY_LIMITS, normalizeHistorySettings, historySummary, readBaiBai } from './baibai.js';
 import { correctionPanel } from './correction.js';
+import { eventFields, eventList, eventTitle, moveEvent, checkDirection } from './events.js';
 
 const ns = 'yanDirector:v1:';
 function load(key, initial) {
@@ -66,7 +67,8 @@ export function boot(host) {
     fill(el.historyLimit,HISTORY_LIMITS.map(n=>[String(n),n.toLocaleString('zh-CN')+' 字符'+
         (n===historySettings.limit?'（默认）':'')]),String(historySettings.limit));
     const spec=()=>brief(settings(false),agreedRounds);
-    const fields=['note','actor','direction','requirements','rounds','draft'];
+    const fields=[...eventFields,'arc'];
+    let eventId=1,otherEvents=[],removeUntil=0,stored=null,savedShared='',broken=false;
     const editor=presetEditor(el,load('rules',{}),save,info);
     function info(text,error=false) {
         el.status.textContent=text;
@@ -79,25 +81,131 @@ export function boot(host) {
             info('本机存储空间不足，设置未保存。',true);
         }
     }
+    function snapshot() {
+        return {eventId,otherEvents,messages:messages.slice(-80),anchor,plan,agreedRounds,offer,worldSettings,historySettings,
+            ...Object.fromEntries(fields.map(name=>[name,el[name].value]))};
+    }
+    const sharedKey=data=>JSON.stringify([data.arc??'',data.worldSettings,data.historySettings]);
+    function verifyRecord() {
+        if(!room || chatKey(ctx())!==room) throw Error('聊天已经切换，请重新打开目标单聊。');
+        if(broken) throw Error('本聊天的导演记录无法读取，未覆盖原记录。');
+        let current;
+        try {current=localStorage.getItem(ns+room);} catch {throw Error('无法核对导演存档，未保存。');}
+        if(current!==stored) throw Error('另一窗口已修改导演记录，未覆盖。请先复制草稿，再重新载入。');
+    }
+    function persist(data) {
+        verifyRecord();
+        const shared=sharedKey(data);
+        if(savedShared!==shared) {
+            // Other events' handwritten drafts remain usable. Old generated
+            // previews stay readable but cannot be sent after shared edits.
+            data.otherEvents=data.otherEvents.map(row=>row.anchor?{...row,anchor:'stale'}:row);
+            if(data.eventId!==eventId && data.anchor) data.anchor='stale';
+        }
+        const key=ns+room;
+        const next=JSON.stringify(data);
+        try {if(stored!==next) localStorage.setItem(key,next);}
+        catch {throw Error('本机存储空间不足，事件与大纲未保存。');}
+        stored=next;savedShared=shared;otherEvents=data.otherEvents;
+        delete root.dataset.unsaved;
+    }
     function remember(strict=false) {
         if (!room) return;
-        save(room,{messages:messages.slice(-80), anchor,plan,agreedRounds,offer,worldSettings,historySettings,
-            ...Object.fromEntries(fields.map(name=>[name,el[name].value]))},strict);
+        try {persist(snapshot());}
+        catch(e) {
+            if(strict) throw e;
+            root.dataset.unsaved='true';
+            info(e.message,true);
+        }
+    }
+    function refreshFocus() {
+        const row={eventId,direction:el.direction.value};
+        const title=eventTitle(row);
+        const arc=el.arc.value.trim();
+        el.focusOutline.hidden=el.eventBar.hidden=!room;
+        el.focusArc.hidden=!arc;
+        el.focusArc.textContent=arc?'长线 · '+arc.slice(0,150):'';
+        el.focusEvent.textContent=el.eventName.textContent=title;
+        el.copyArc.hidden=Boolean(arc) || !row.direction.trim();
+        const selected=Array.from(el.switchEvent.options).find(item=>item.value===String(eventId));
+        if(selected) selected.textContent=title;
+    }
+    function refreshMenu() {
+        const entries=eventList({eventId,otherEvents,direction:el.direction.value});
+        const single=entries.length===1;
+        el.eventName.hidden=!single;
+        el.switchEvent.hidden=el.removeEvent.hidden=single;
+        fill(el.switchEvent,entries.map(row=>[String(row.eventId),eventTitle(row)]),String(eventId));
+        refreshFocus();
+    }
+    function readEvent(data) {
+        eventId=data.eventId??1;
+        otherEvents=data.otherEvents??[];
+        messages=Array.isArray(data.messages)?data.messages:[];
+        for (const name of fields) el[name].value=data[name]??'';
+        anchor=data.anchor||'';
+        if(el.proposal.open) el.proposal.close();
+        el.offerBody.replaceChildren();
+        plan=Array.isArray(data.plan?.steps)?data.plan:null;
+        agreedRounds=data.agreedRounds??plan?.steps.length??null;
+        offer=data.offer??null;
+        clearUntil=resetUntil=removeUntil=0;
+        el.outline.open=!plan || (!plan.pending && needsReplan());
+        el.manual.open=Boolean(el.draft.value.trim());
+        el.recent.hidden=true;
+        el.recent.textContent='';
+        refreshMenu();drawPlan();renderThread();
+        el.outline.parentElement.scrollTop=0;
+    }
+    function changeEvent(action,id) {
+        if(job || !room || chatKey(ctx())!==room || host.corrections?.busy) {
+            el.switchEvent.value=String(eventId);
+            info('请先打开目标单聊并等待当前任务结束。',true);
+            return;
+        }
+        try {
+            const next=moveEvent(snapshot(),action,id);
+            if(action==='remove' && Date.now()>removeUntil) {
+                removeUntil=Date.now()+5000;
+                info('5 秒内再点一次将删除事件 '+eventId+' 的讨论、计划和草稿。长线和酒馆聊天不变。',true);
+                return;
+            }
+            persist(next);
+            readEvent(next);
+            info(action==='new'?'已保留上一事件和长线。可以填写当前事件，或和导演商量。'
+                :action==='remove'?'已移除这一事件的导演记录，主聊天不变。':'已切换事件，不会自动续跑。请核对草稿和主聊天。');
+            if(action==='new') el.direction.focus();
+        } catch(e) {el.switchEvent.value=String(eventId);info(e.message,true);}
+    }
+    el.newEvent.onclick=()=>changeEvent('new');
+    el.removeEvent.onclick=()=>changeEvent('remove');
+    el.switchEvent.onchange=()=>changeEvent('open',Number(el.switchEvent.value));
+    el.focusOutline.onclick=()=>{
+        tab('run');
+        el.outline.open=true;
+        el.direction.focus();
+        el.outline.parentElement.scrollTop=0;
+    };
+    function needsReplan() {
+        return plan && plan.signature!==signature({...settings(false),rounds:Number(el.rounds.value)});
     }
     function refreshPlan() {
+        refreshFocus();
         el.boardBar.hidden=!plan;
         el.recovery.hidden=!plan?.pending || Boolean(job?.inChat);
         el.recoveryRound.textContent=plan?.pending?'第 '+(plan.done+1)+' 轮 · 人工确认':'';
         el.recoveryLine.textContent=plan?.pending?String(plan.pending.line??''):'';
         el.manualLabel.textContent=el.draft.value.trim()?'下一条实发稿 · 按原文发送':'手写下一条（可选）';
         const finished=plan && plan.done===plan.steps.length;
-        const changed=plan && plan.signature!==signature({...settings(false),rounds:Number(el.rounds.value)});
+        const changed=needsReplan();
         el.progress.textContent=plan?'已完成 '+plan.done+' / '+plan.steps.length+' 轮':'';
-        el.arrange.textContent=!plan?'生成逐轮计划':plan.done?'重排剩余轮次':'重新编排';
+        el.arrange.textContent=!plan?'生成逐轮计划':finished?'编排新增轮次':plan.done?'重排剩余轮次':'重新编排';
         el.arrangeInfo.textContent=plan?'保留已完成记录，替换未发候选。':'先排每轮目标和候选，不发送。';
         el.notice.textContent=plan?.pending ? '上轮发送结果未自动核实。请查看主聊天，然后人工确认、保留或跳过本轮；操作本身不会发送消息。'
-            :changed?'设定已变，请按新要求重排。'
-            :finished?'本段已完成。可增加总轮数继续编排，或清除计划开始新一段。'
+            :finished?'本事件已完成。点「新事件」可保留长线和本段记录；也可增加轮数继续写。'
+            :changed?'大纲或要求已变。已完成的轮次会保留，继续前请重排。'
+            :anchor==='stale'?'长线或参考资料有变化，请手动修改草稿或重新预览后再发。'
+            :el.arc.value.trim() && !el.direction.value.trim()?'长线只作方向，先写当前事件，或回到「商量剧情」定下这段的范围。'
             :plan && el.draft.value.trim()?'下一轮将直接使用实发稿；清空后恢复临场改写。':'';
         el.notice.hidden=!el.notice.textContent;
         el.start.textContent=plan?'按计划连跑':'直接连跑';
@@ -108,7 +216,7 @@ export function boot(host) {
     }
     function drawPlan() {
         refreshPlan();
-        renderSteps(el.board,plan,()=>{dropOffer();invalidatePreview();remember();refreshPlan();},Boolean(job),removeStep);
+        renderSteps(el.board,plan,()=>{clearUntil=resetUntil=removeUntil=0;dropOffer();invalidatePreview();remember();refreshPlan();},Boolean(job),removeStep);
     }
     // Save the plan, total, draft and offer atomically; restore in-memory state on failure.
     function applyPlanChange(next,{updateRounds=false,resetDraft=false}={}) {
@@ -132,7 +240,7 @@ export function boot(host) {
             throw e;
         }
         if (el.proposal.open) el.proposal.close();
-        resetUntil=0;
+        clearUntil=resetUntil=removeUntil=0;
         if (!plan) el.outline.open=true;
         renderThread();drawPlan();
     }
@@ -153,7 +261,7 @@ export function boot(host) {
         if (!messages.length) {
             const empty=document.createElement('div');
             empty.className='yd-empty';
-            empty.textContent='和导演私下聊大纲、轮数和台词。说“就这样排吧”，就能预览整段候选。采用后到「编排与代写」开始。';
+            empty.textContent='可以聊整条长线，也可以只排眼前这件事。说“这段排四轮，先别拆信”，导演会给你看候选。采用不会发送。';
             content.append(empty);
         }
         for (const turn of messages) {
@@ -187,30 +295,31 @@ export function boot(host) {
         if (room===key && root.dataset.ready) return;
         if (job) cancel('聊天已切换');
         room=key;
+        delete root.dataset.unsaved;
         root.dataset.ready='1';
-        const data=load(room||'no-chat',{actor:ctx().name1 || '梅洛',rounds:10});
-        messages=Array.isArray(data.messages)?data.messages:[];
-        for (const name of fields) el[name].value=data[name]??'';
-        anchor=data.anchor||'';
-        if (el.proposal.open) el.proposal.close();
-        plan=Array.isArray(data.plan?.steps) ? data.plan : null;
-        agreedRounds=data.agreedRounds??plan?.steps.length??null;
-        offer=data.offer??null;
+        const empty={actor:ctx().name1 || '梅洛',rounds:10};
+        let data=empty;
+        broken=false;stored=null;
+        if(room) {
+            try {
+                stored=localStorage.getItem(ns+room);
+                const raw=stored===null?{}:JSON.parse(stored);
+                if(!raw || typeof raw!=='object' || Array.isArray(raw)) throw Error();
+                eventList(raw);
+                data={...empty,...raw};
+            } catch {broken=true;}
+        }
         worldSettings=normalizeWorldSettings(data.worldSettings);
         historySettings=normalizeHistorySettings(data.historySettings);
+        savedShared=sharedKey({...data,worldSettings,historySettings});
         renderHistorySettings();
         renderWorldSettings();
         el.worldReadInfo.textContent='';
-        resetUntil=0;
-        el.outline.open=!plan;
-        el.manual.open=Boolean(el.draft.value.trim());
-        drawPlan();
+        readEvent(data);
         el.room.textContent=room ? (ctx().name2 || '当前聊天')+' · '+JSON.parse(room)[1] : '请先打开一个单聊';
         el.room.title=el.room.textContent;
-        el.recent.hidden=true;
-        el.recent.textContent='';
-        renderThread();
-        if (!job) info(room ? '讨论和草稿单独保存在这台设备。' : '请先打开要代写的角色单聊。');
+        if(broken) info('本聊天的导演记录无法读取，已保留原记录。',true);
+        else if (!job) info(room ? '大纲和草稿按聊天保存在这台设备。' : '请先打开要代写的角色单聊。');
     }
     function open() {
         roomChanged();
@@ -248,8 +357,14 @@ export function boot(host) {
     async function work(label,fn,{needsChat=true,running=false}={}) {
         if (job) return;
         if(host.corrections?.busy) {info('回复正在校正，请稍后再运行导演。',true);return;}
+        const previous=room;
         roomChanged();
         if (needsChat && !room) { info('请先打开目标单聊。',true);return; }
+        if (needsChat && previous!==room) {info('聊天已切换，请核对当前事件后再试。',true);return;}
+        if (needsChat) {
+            try {verifyRecord();} catch(e) {info(e.message,true);return;}
+        }
+        clearUntil=resetUntil=removeUntil=0;
         const aborter=new AbortController();
         const current=job={aborter,room,done:0,inChat:false,running,calls:0};
         lock(true); status(label);
@@ -280,7 +395,7 @@ export function boot(host) {
 
     function settings(validate=true) {
         return {key:room,actor:el.actor.value.trim() || ctx().name1 || '梅洛',
-            direction:el.direction.value.trim(),requirements:el.requirements.value.trim(),rules:editor.current(),
+            arc:el.arc.value.trim(),direction:el.direction.value.trim(),requirements:el.requirements.value.trim(),rules:editor.current(),
             depth:validate?number(el.depth,1,12,'上下文条数'):Number(el.depth.value),
             worldSettings:normalizeWorldSettings(worldSettings),historySettings:normalizeHistorySettings(historySettings)};
     }
@@ -449,6 +564,7 @@ export function boot(host) {
         }
     }
     for (const name of fields) el[name].oninput=()=>{
+        clearUntil=resetUntil=removeUntil=0;
         if (name==='rounds') {
             const value=Number(el.rounds.value);
             agreedRounds=Number.isInteger(value) && value>0 && value<=50 ? value : null;
@@ -459,22 +575,46 @@ export function boot(host) {
         if (name!=='note') refreshPlan();
         remember();
     };
+    // Local bulk edits are committed before we replace any text on screen.
+    function updateLocal(changes,decision='已失效') {
+        if(job) throw Error('请等待当前任务结束。');
+        const data=snapshot();
+        if (data.offer) data.messages=data.messages.map(m=>m.decision==='待确认'?{...m,decision}:m);
+        if (anchor && ('direction' in changes || 'arc' in changes)) {
+            data.anchor='';data.draft='';
+        }
+        Object.assign(data,changes,{offer:null});
+        persist(data);
+        offer=null;messages=data.messages;
+        if(el.proposal.open) el.proposal.close();
+        if(anchor && !data.anchor) invalidatePreview();
+        for (const field of ['arc','direction']) if(field in changes) el[field].value=changes[field];
+        clearUntil=resetUntil=removeUntil=0;
+        renderThread();refreshPlan();
+    }
     el.clear.onclick=()=>{
+        if(!room || chatKey(ctx())!==room) {info('请先打开目标单聊。',true);return;}
         if (Date.now()>clearUntil) {
             clearUntil=Date.now()+5000;
-            info('5 秒内再点一次可清空本聊天的导演讨论。不会删除主聊天或方向。');
+            info('5 秒内再点一次将清空当前事件的讨论和待定方案。大纲、计划和主聊天不变。');
             return;
         }
-        messages=[];offer=null;clearUntil=0;renderThread();refreshPlan();remember();info('本聊天的导演讨论已清空。');
+        try {updateLocal({messages:[]});info('当前事件的讨论已清空。');}
+        catch(e) {info(e.message,true);}
     };
-    function adopt(text) {
-        dropOffer();
-        el.direction.value=text;
-        el.outline.open=true;
-        invalidatePreview();refreshPlan();
-        remember();tab('run');
-        info(el.draft.value.trim()?'大纲已更新。已有实发稿，请核对或重新预览。':'大纲已填入。确认总轮数后，可生成逐轮计划。');
+    function adopt(text,field='direction') {
+        if (!text?.trim() || text.length>10000) {info('请选择 1–10000 字的大纲。',true);return;}
+        try {
+            updateLocal({[field]:text});
+            el.outline.open=true;
+            tab('run');
+            info(field==='arc'?'已复制到长线。当前事件的原文还在，可改写成这段要做的事。'
+                :el.draft.value.trim()?'当前事件已更新。已有实发稿，请核对或重新预览。':'已填入当前事件。确认轮数后，可生成逐轮计划。');
+        } catch(e) {info(e.message,true);}
     }
+    el.copyArc.onclick=()=>{
+        if(!el.arc.value.trim()) adopt(el.direction.value,'arc');
+    };
     el.use.onclick=()=>{
         const last=messages.findLast(m=>m.role==='assistant');
         if (last) adopt(last.text); else info('请先和导演聊聊。');
@@ -513,8 +653,9 @@ export function boot(host) {
     };
     el.proposal.oncancel=e=>{e.preventDefault();el.later.click();};
     el.reject.onclick=()=>{
-        dropOffer('未采用');
-        remember();refreshPlan();tab('talk');
+        try {updateLocal({},'未采用');}
+        catch(e) {info(e.message,true);el.proposal.close();return;}
+        tab('talk');
         info('已放弃这份提议，原设定和计划不变。');
         el.note.focus();
     };
@@ -526,14 +667,16 @@ export function boot(host) {
             const current=await read(1);
             if (offer!==item || current.key!==room) return;
             if (current.busy || previewKey(current)!==item.anchor) {
-                dropOffer();refreshPlan();remember();
+                updateLocal({});
                 info('主聊天已变化，未采用旧提议。请让导演按最新正文重排。',true);
                 return;
             }
             const previous={plan,offer,anchor,agreedRounds,messages};
+            const manualOpen=el.manual.open;
             const values=Object.fromEntries(fields.map(name=>[name,el[name].value]));
             const next=item.spec;
-            el.actor.value=next.actor;el.direction.value=next.direction;el.requirements.value=next.requirements;
+            el.actor.value=next.actor;el.arc.value=next.arc??el.arc.value;
+            el.direction.value=next.direction;el.requirements.value=next.requirements;
             agreedRounds=next.rounds;
             if (agreedRounds) el.rounds.value=String(agreedRounds);
             if (item.plan) plan=item.plan;
@@ -543,11 +686,12 @@ export function boot(host) {
             try {remember(true);} catch(e) {
                 ({plan,offer,anchor,agreedRounds,messages}=previous);
                 for (const name of fields) el[name].value=values[name];
+                el.manual.open=manualOpen;
                 throw e;
             }
             el.proposal.close();
             el.outline.open=!item.plan;
-            resetUntil=0;renderThread();drawPlan();tab('talk');
+            clearUntil=resetUntil=removeUntil=0;renderThread();drawPlan();tab('talk');
             info(item.plan?'计划已采用，尚未发送。可继续聊，或到「编排与代写」开始。':'设定已采用。可以继续聊，或说“按这个排好每轮候选”。');
             el.note.focus();
         } catch(e) {
@@ -566,7 +710,7 @@ export function boot(host) {
             signal.throwIfAborted();
             if (state.busy) throw Error('请等当前回复完成再讨论。');
             if (offer && offer.anchor!==previewKey(state)) {
-                dropOffer();remember();refreshPlan();
+                dropOffer();remember(true);refreshPlan();
             }
             const oldMessages=messages;
             const oldOffer=offer;
@@ -642,30 +786,28 @@ export function boot(host) {
     el.skipPending.onclick=()=>recover('skip');
     el.resetPlan.onclick=()=>{
         if (!plan || job) return;
+        if (plan.pending) {info('请先核对上次发送结果，再清除计划。',true);return;}
         if (Date.now()>resetUntil) {
             resetUntil=Date.now()+5000;
-            info('5 秒内再点一次会清除本段的计划和进度。保留大纲、要求和主聊天。');
+            info('5 秒内再点一次会清除本事件的分轮计划和进度。保留大纲、要求和主聊天。');
             return;
         }
-        dropOffer();plan=null;resetUntil=0;el.outline.open=true;
-        invalidatePreview();drawPlan();remember();
-        info('已清除分轮计划。可以修改大纲后重新编排。');
+        try {
+            applyPlanChange(null);
+            info('已清除分轮计划。两层大纲和主聊天未改。');
+        } catch(e) {info(e.message,true);}
     };
 
     el.arrange.onclick=()=>work('正在读取大纲',async signal=>{
         const opts={...settings(),rounds:number(el.rounds,1,50,'总轮数')};
+        checkDirection(opts);
         const cfg=generationOptions();
         await prepareRequest();
         const before=await read(opts.depth);
         const next=await buildPlan(plan,opts,cfg,before,signal);
         signal.throwIfAborted();
-        const old=plan;
-        plan=next;
-        try { remember(true); } catch(e) { plan=old; throw e; }
-        dropOffer();agreedRounds=opts.rounds;
-        resetUntil=0; invalidatePreview();remember();
+        applyPlanChange(next,{updateRounds:true});
         el.outline.open=false;
-        drawPlan();
         return '已编排 '+(next.steps.length-next.done)+' 轮，尚未发送。展开下方各轮可修改。';
     });
 
@@ -681,6 +823,7 @@ export function boot(host) {
     }
     function runOptions() {
         const opts={...settings(),rounds:number(el.rounds,1,50,'轮数')};
+        checkDirection(opts);
         if (plan) checkPlan(plan,opts);
         return {...opts,plan,offset:plan?.done??0};
     }
@@ -689,14 +832,16 @@ export function boot(host) {
         await prepareRequest();
         const draft=await nextLine(player(opts),opts,signal);
         signal.throwIfAborted();
+        persist({...snapshot(),draft:draft.text,anchor:draft.anchor});
         el.draft.value=draft.text;el.manual.open=true;
-        anchor=draft.anchor; remember();refreshPlan();
+        anchor=draft.anchor;refreshPlan();
         return '已生成预览，没有发到主聊天。可以修改或重新生成。';
     });
     function start(once) {
         return work('准备读取正文',async (signal,current)=>{
             if (offer) throw Error('有一份待定方案，请先回到「商量剧情」选择采用或不采用。');
             const base=runOptions();
+            if(anchor==='stale' && el.draft.value.trim()) throw Error('长线或参考资料有变化，请手动修改草稿或重新预览。');
             const rounds=once?1:base.rounds-base.offset;
             const opts={...base,rounds,draft:el.draft.value,anchor};
             const total=base.plan?base.rounds:rounds;
@@ -710,6 +855,7 @@ export function boot(host) {
                 const mark=(done+1)+'/'+total;
                 if (phase==='writing') status((plan?'临场改写 · ':'代写中 · ')+mark,done,total);
                 if (phase==='sending') {
+                    verifyRecord();
                     if (plan) {
                         plan.pending={line,count};
                         try {remember(true);} catch (e) { delete plan.pending;throw e; }
@@ -719,7 +865,7 @@ export function boot(host) {
                 }
 
                 if (phase==='posted') {
-                    if (relative===0) {el.draft.value=''; anchor='';el.manual.open=false;remember();}
+                    if (relative===0) {el.draft.value=''; anchor='';el.manual.open=false;remember(true);}
                     el.recent.textContent='本轮已发 · '+line;
                     el.recent.hidden=false;
                 }

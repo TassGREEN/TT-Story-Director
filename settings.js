@@ -1,4 +1,4 @@
-import {CATALOG,VERSION,toolId,SUMMARY_TOOL,READ_TOOL,FIX_TOOL} from './catalog.js';
+import {CATALOG,VERSION,toolId,SUMMARY_TOOL,READ_TOOL,FIX_TOOL,CHECK_TOOL} from './catalog.js';
 import {BRIDGE_TOOLS, LABELS, MODES, permits} from './bridge/contract.js';
 import {allowed,saveTools} from './profile.js';
 import {connectionPanel} from './connection-panel.js';
@@ -90,6 +90,7 @@ async function toolPanel(services,ui,profile,count) {
                 body:div('stack',hint('所有原生助手会话将共用所选的 '+ids.length+' 个砚台工具。保留原有的模型、指令和其他工具。'),
                     ids.includes(toolId(SUMMARY_TOOL))?hint('允许查询其他助手会话的标题和摘要。砚台新对话会带上酒馆概况、固定笔记和近期摘要；已授权插件清单时含已启用的插件名和版本。'):null,
                     ids.includes(toolId(READ_TOOL))?hint('允许助手按需读取其他助手会话的可见问答原文，结果将交给助手模型，不再逐次确认。'):null,
+                    ids.includes(toolId(CHECK_TOOL))?hint('允许助手按楼检查格式。只返回结构、开关、规则位置和数量等线索，不发正文、模板、变量名值或正则原文；不修改聊天和插件。'):null,
                     ids.includes(toolId(FIX_TOOL))?hint('允许按楼校正直接改写当前单聊指定角色回复，不再弹窗。必要时将目标正文和参考排版交给共用模型，可能计费；切换聊天前可撤销。'):null,
                     review?hint('查看含名称的目录、切换角色和更改设置仍须在本机逐次确认。'):null,
                     hint('不会改变原生助手的脚本执行、界面操作等其他权限。'))});
@@ -117,7 +118,7 @@ async function toolPanel(services,ui,profile,count) {
         count.textContent=changed?'待保存 · '+choices.size+' 项':'已授权 '+before.length+' 项';
     }
     const read=btn('选用只读工具',()=>{
-        // Read-only is not consent to share other conversations.
+        // Keep both cross-session access and reply inspection explicit.
         for(const item of available) {
             if(item.sessionOnly && !item.write) continue;
             if(item.write) choices.delete(item.id);
@@ -144,7 +145,7 @@ async function toolPanel(services,ui,profile,count) {
     const memory=memoryPanel(services,ui,permissions);
     const actions=spread(read,save);
     actions.classList.add('tool-actions');
-    const panel=div('stack',hint(available.length+' / '+CATALOG.length+' 个工具可用。只读快捷选择不会更改跨会话授权。'),
+    const panel=div('stack',hint(available.length+' / '+CATALOG.length+' 个工具可用。只读快捷选择不会更改跨会话和按楼排查授权。'),
         memory,...Array.from(groups,([title,items])=>div('stack',el('h4','',title),div('tool-grid',...items))),actions);
     panel.memory=memory;
     return panel;
@@ -191,7 +192,7 @@ export function bridgeView(services,ui) {
     const capabilities=tools.map(t=>div('capability',div('stack-tight',el('strong','',t.title),text(t.name,'mono muted')),
         t.confirm?flag('逐次确认','gold'):icon('check')));
     return div('stack',
-        hint('本机直连，不经过内置助手。重开 TT 后沿用开关和权限，不开放助手跨会话和按楼校正工具。'),
+        hint('本机直连，不经过内置助手。重开 TT 后沿用开关和权限，不开放助手跨会话、按楼排查和校正工具。'),
         div('stack',spread(row(div('round-icon',icon('link')),
             div('stack-tight',el('h3','',enabled?'已开启 · '+LABELS[mode]:'本机调试桥已关闭'),
                 el('p','hint bridge-message',enabled?'':'重启后仍关闭。下次手动开启时使用「'+LABELS[remembered]+'」。'))),

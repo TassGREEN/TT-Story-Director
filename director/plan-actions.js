@@ -45,7 +45,7 @@ export function deleteRound(plan, index) {
     let signature=plan.signature;
     try {
         const parts=JSON.parse(signature);
-        if (Array.isArray(parts) && parts.length===4) {
+        if (Array.isArray(parts) && [4,5].includes(parts.length)) {
             parts[3]=steps.length;
             signature=JSON.stringify(parts);
         }

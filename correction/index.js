@@ -1,12 +1,14 @@
-import {FIX_TOOL,toolId} from '../catalog.js';
+import {FIX_TOOL,CHECK_TOOL,toolId} from '../catalog.js';
 import {allowed,savingProfile} from '../profile.js';
 import {userText} from '../sessions-branch.js';
 import {validId} from '../memory/document.js';
 import {ConnectionError} from '../connection-route.js';
 import {DiagnosticError} from '../diagnostics-plugins.js';
-import {FixError,insist,labels,options,userIntent} from './targets.js';
+import {formatWarnings} from '../diagnostics-summaries.js';
+import {FixError,insist,labels,options,userIntent,inspectionIntent,roleReply,selectFloors} from './targets.js';
 import {room,pin,canUndo,commit,idle} from './chat.js';
 
+const readDenied='请在「设置 → 工作台工具」中授权按楼排查格式，仅限当前助手任务。';
 const denied='请在「设置 → 工作台工具」中授权按楼校正，仅限当前助手任务。';
 const switched='聊天已切换或有新消息，请重新指定楼层。';
 const summaryError=e=>e instanceof FixError || e instanceof ConnectionError
@@ -23,10 +25,10 @@ async function interruptible(signal,send) {
     finally {signal.removeEventListener('abort',cancel);}
 }
 
-export function createCorrections({api,context,host,busy,connections,notify=()=>{},record=()=>{},waitMs=38000}) {
+export function createCorrections({api,context,host,busy,connections,extensions,notify=()=>{},record=()=>{},waitMs=38000}) {
     const listeners=new Set(),events=[],runs=new Set(),undo=[];
     const {eventSource:bus,eventTypes}=context();
-    let job=null,last=null,disposed=false,changedAt=0,sequence=0;
+    let job=null,last=null,disposed=false,changedAt=0,sequence=0,revision=0;
     function update() {
         for(const listener of listeners) {try {listener();} catch { /* local display only */ }}
     }
@@ -35,10 +37,13 @@ export function createCorrections({api,context,host,busy,connections,notify=()=>
         job.controller.abort();
         return true;
     }
-    for(const key of ['CHAT_CHANGED','CHAT_LOADED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_DELETED','MESSAGE_EDITED','MESSAGE_SWIPED','GENERATION_STARTED']) {
+    for(const key of ['CHAT_CHANGED','CHAT_LOADED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_DELETED','MESSAGE_EDITED','MESSAGE_SWIPED','GENERATION_STARTED',
+        'MESSAGE_UPDATED','PRESET_CHANGED','SETTINGS_UPDATED']) {
         const event=eventTypes?.[key];
         if(!event || !bus?.on) continue;
         const listener=()=>{
+            revision++;
+            if(key==='PRESET_CHANGED' || key==='SETTINGS_UPDATED' || key==='MESSAGE_UPDATED') {update();return;}
             changedAt=Date.now();
             if(job && !job.saving) {job.changed=true;stop();}
             if(key.startsWith('CHAT_')) {undo.length=0;last=null;}
@@ -47,22 +52,73 @@ export function createCorrections({api,context,host,busy,connections,notify=()=>
         bus.on(event,listener);
         events.push([event,listener]);
     }
-    async function authorized() {
+    async function permissions() {
         const profile=(await api.agent.sessions.profile.load()).profile;
-        return !disposed && !savingProfile(api) && allowed(profile).includes(toolId(FIX_TOOL));
+        const ids=!disposed && !savingProfile(api)?allowed(profile):[];
+        return {correctionAccess:ids.includes(toolId(FIX_TOOL)),inspectionAccess:ids.includes(toolId(CHECK_TOOL)),
+            logs:ids.includes(toolId('tt_logs'))};
     }
+    const authorized=async()=> (await permissions()).correctionAccess;
     // Pin execution to a real, live native Session. An earlier question,
     // injected notes, a branch transcript or an assistant message is not consent.
-    async function turn(meta) {
+    async function turn(meta,name=FIX_TOOL) {
         const {source,target,runId,signal}=meta;
+        const message=name===CHECK_TOOL?readDenied:denied;
         insist(!disposed && source==='agent' && target?.kind==='session' &&
-            validId(target.sessionId) && validId(runId) && signal && !signal.aborted,denied);
-        insist(await authorized(),denied);
+            validId(target.sessionId) && validId(runId) && signal && !signal.aborted,message);
+        const access=await permissions();
+        insist(name===CHECK_TOOL?access.inspectionAccess:access.correctionAccess,message);
         const page=await api.agent.sessions.read({sessionId:target.sessionId,limit:32});
         const entry=page.messages?.findLast(m=>m.runId===runId && !m.origin && !m.compaction && m.message?.role==='user');
         insist(!disposed && !signal.aborted && page.session?.id===target.sessionId &&
-            page.activeRun?.runId===runId && page.activeRun?.sessionId===target.sessionId && entry,denied);
-        return {text:userText(entry),started:Date.parse(page.activeRun.createdAt??entry.createdAt)};
+            page.activeRun?.runId===runId && page.activeRun?.sessionId===target.sessionId && entry,message);
+        return {text:userText(entry),started:Date.parse(page.activeRun.createdAt??entry.createdAt),logs:access.logs};
+    }
+    // This path does not call start, hydrate swipes, request a model, render
+    // anything, or touch the correction/undo history. Verify both the latest
+    // user turn and the exact chat again after optional asynchronous reads.
+    async function check(args,meta,signal=meta?.signal) {
+        const source=meta?'agent':'ui';
+        try {
+            const first=context(),key=room(first),chat=first.chat,length=chat?.length,epoch=revision;
+            function guard() {
+                const ctx=context();
+                insist(!disposed && !signal?.aborted && !job && revision===epoch &&
+                    key===room(ctx) && chat===ctx.chat && length===ctx.chat?.length,switched);
+                idle(ctx,host,busy,true);
+                return ctx;
+            }
+            if(meta) insist(meta.source==='agent',readDenied);
+            guard();
+            const origin=meta?await turn(meta,CHECK_TOOL):null;
+            guard();
+            if(origin) insist(!changedAt || origin.started>=changedAt,switched);
+            const picked=selectFloors(chat,args.floors);
+            if(origin) inspectionIntent(origin.text,chat,picked);
+            const rows=picked.ids.map(id=>({id,msg:chat[id],mes:chat[id].mes,swipe:chat[id].swipe_id}));
+            function stable() {
+                const ctx=guard();
+                insist(rows.every(({id,msg,mes,swipe})=>chat[id]===msg && roleReply(msg) &&
+                    msg.mes===mes && msg.swipe_id===swipe),switched);
+                return ctx;
+            }
+            const {inspectReplies}=await import('./inspection.js');
+            stable();
+            const warnings=!meta || origin.logs?await formatWarnings(api):'';
+            if(meta) {
+                stable();
+                const now=await turn(meta,CHECK_TOOL);
+                insist(now.text===origin.text && (!warnings || now.logs),readDenied);
+            }
+            const results=inspectReplies(stable(),picked.ids,extensions);
+            stable();
+            if(!meta) record(CHECK_TOOL,source,'ok');
+            return {state:'checked',...picked,results,...(warnings?{warnings}:{}),
+                note:'仅按当前设置和选中版本静态排查。规则按组从第 1 条计，候选不代表命中。未执行脚本、正则或模板，未修改聊天。'};
+        } catch(e) {
+            if(!meta) record(CHECK_TOOL,source,'error');
+            throw new DiagnosticError(e instanceof FixError?e.message:'无法核对该楼的显示线索，未修改聊天。');
+        }
     }
     function view() {
         const ctx=context(),active=job && job.key===room(ctx) && job.chat===ctx.chat;
@@ -226,6 +282,12 @@ export function createCorrections({api,context,host,busy,connections,notify=()=>
         } catch(e) {throw new DiagnosticError(summaryError(e));}
     }
     return {invoke,authorized,view,compare,stop,get busy(){return Boolean(job);},
+        async access() {
+            const {correctionAccess,inspectionAccess}=await permissions();
+            return {correctionAccess,inspectionAccess};
+        },
+        inspect:(floors,signal)=>check({floors},null,signal),
+        invokeCheck:(args,meta)=>check(args,meta??{}),
         run:args=>start(args,null),
         subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},
         dispose(){
