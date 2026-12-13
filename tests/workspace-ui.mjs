@@ -6,6 +6,7 @@ import { Window } from 'happy-dom';
 import { createDiagnostics } from '../diagnostics.js';
 import { registerTools, toolId } from '../catalog.js';
 import { settingsView } from '../settings.js';
+import { connectionFixture } from './connection-fixture.mjs';
 
 const fail=code=>error=>error.code===code;
 function fixture(t) {
@@ -212,6 +213,69 @@ test('写后复核发现宿主忽略选项或保存失败时明确报告不确�
     assert.deepEqual(history,['font_scale','save','chat_display']);
 });
 
+test('模型目标经单次确认后只改模型，不丢未保存的工具勾选；刷新和失败都不泄露连接配置',async t=>{
+    fixture(t);
+    const f=connectionFixture();
+    f.targets[1].name='<img src=x> 目标乙';
+    const seen=[],saved=[],toast=[];
+    let confirm=false;
+    const ui={saved:value=>saved.push(value),toast:text=>toast.push(text),modal:{ask:async prompt=>{
+        seen.push(prompt.body.textContent);
+        assert.equal(prompt.body.querySelector('img'),null);
+        return confirm;
+    }}};
+    f.api.agent.tools={register:async()=>{}};
+    const node=await settingsView({api:f.api,tools:registerTools(f.api,()=>{}),connections:f.connections},ui);
+    document.body.append(node);
+    const card=node.querySelector('.connection-panel');
+    const tool=node.querySelector('.tool-option input');
+    tool.click();
+    assert.equal(tool.checked,true);
+    const select=card.querySelector('select');
+    const change=card.querySelector('button[aria-label="应用模型目标"]');
+    const refresh=card.querySelector('button[aria-label="刷新目标"]');
+    assert(change.disabled);
+    select.value='1';
+    select.dispatchEvent(new Event('change'));
+    assert.equal(change.disabled,false);
+    await change.onclick();
+    assert.equal(f.saves.length,0);
+    assert.match(seen[0],/目标乙/);
+    confirm=true;
+    await change.onclick();
+    assert.equal(f.saves.length,1);
+    assert.equal(saved[0].model.modelId,'model-B');
+    assert.deepEqual(f.saves[0].tools.allow,['some-tool']);
+    assert.equal(tool.checked,true);
+    assert(change.disabled);
+    assert.equal(card.querySelector('img'),null);
+    assert.match(card.textContent,/助手当前使用：<img src=x> 目标乙/);
+    f.targets[0].name='改过的名字';
+    await refresh.onclick();
+    assert.match(card.textContent,/改过的名字/);
+    select.value='0';select.dispatchEvent(new Event('change'));
+    f.targets[0].url='https://another.invalid';
+    await change.onclick();
+    assert.match(toast.at(-1),/变化/);
+    assert.equal(f.saves.length,1);
+    assert.equal(tool.checked,true);
+    assert.doesNotMatch(JSON.stringify([card.innerHTML,seen,toast]),/reference-|\.invalid|model-target-|system text|some-tool/);
+    assert.equal(f.calls.length,0);
+});
+
+test('首次使用未保存助手配置，保留两个原生入口但不替用户创建权限',async t=>{
+    fixture(t);
+    const f=connectionFixture();
+    f.profile=null;
+    const node=await settingsView({api:f.api,connections:f.connections},{});
+    assert.match(node.textContent,/A 抽屉/);
+    assert(node.querySelector('.connection-panel select').disabled);
+    assert(node.querySelector('[aria-label="打开原生助手"]'));
+    assert(node.querySelector('[aria-label="酒馆 API 设置"]'));
+    assert.equal(node.querySelector('.tool-option'),null);
+    assert.deepEqual(f.saves,[]);
+});
+
 test('助手选择沿用原有授权，目录读取标记单独确认；只读快捷选择不选切换或写入工具',async t=>{
     const {app}=fixture(t);
     const profile={tools:{allow:[toolId('tt_status')],deny:[]}};
@@ -221,7 +285,7 @@ test('助手选择沿用原有授权，目录读取标记单独确认；只读�
     assert.match(node.textContent,/角色、预设与世界书/);
     assert.match(node.textContent,/外观、排版与性能/);
     node.querySelector('button[aria-label="选用只读工具"]').click();
-    const enabled=Array.from(node.querySelectorAll('label')).filter(label=>label.querySelector('input').checked);
+    const enabled=Array.from(node.querySelectorAll('.tool-option')).filter(label=>label.querySelector('input').checked);
     assert(enabled.some(label=>label.textContent.includes('角色书架') && label.textContent.includes('预览确认')));
     assert(!enabled.some(label=>label.textContent.includes('逐次确认')));
     assert.deepEqual(profile.tools.allow,[toolId('tt_status')]);

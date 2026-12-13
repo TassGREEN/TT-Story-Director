@@ -2,7 +2,7 @@ import { WORKSPACE_TOOLS, checkWorkspaceArgs } from './workspace/tools.js';
 
 // The panel and native Session share these tools. Bridge-only tools and
 // their permission levels are separate: see bridge/contract.js.
-export const VERSION='2.1.0';
+export const VERSION='2.2.0';
 // Stable even after an in-place update in an old TT-Story-Director folder.
 // Session profiles key their allow/deny lists by this exact identifier.
 export const ID='third-party/TT-Workbench';

@@ -41,7 +41,7 @@ export async function testGeneration({context,review,jobs},{prompt='只回复 OK
     const ctx=context();
     if(typeof ctx.generateRaw!=='function') throw new BridgeFault('unavailable');
     const before=target(ctx);
-    return review({title:'向当前模型发送一次测试？',confirmLabel:'发送测试',
+    return review({title:'向主聊天模型发送一次测试？',confirmLabel:'发送测试',
         detail:'调用 TT generateRaw，期望最多 64 个输出 token，不追加聊天。可能计费，现有插件仍可加工请求。只回传耗时、字符数和是否为 OK。',
         preview:prompt},()=>{
         ensureTarget(context,before);

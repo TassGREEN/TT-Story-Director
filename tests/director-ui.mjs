@@ -7,6 +7,7 @@ import {createBuiltin} from '../director/runtime.js';
 import {createDirectorDock,directorStatus} from '../director-dock.js';
 import {createDiagnostics} from '../diagnostics.js';
 import {mount} from '../ui.js';
+import {connectionFixture} from './connection-fixture.mjs';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const key=id=>'yanDirector:v1:'+JSON.stringify(['player.png',id]);
@@ -32,21 +33,23 @@ function fixture(t) {
     const events=new EventEmitter();
     const types=Object.fromEntries(['CHAT_CHANGED','CHAT_LOADED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED',
         'MESSAGE_SWIPED','MESSAGE_DELETED','GENERATION_STARTED','GENERATION_STOPPED'].map(k=>[k,k]));
-    const sent=[],calls=[],answers=[];
-    const ctx={eventSource:events,eventTypes:types,characterId:0,characters:[{avatar:'player.png'}],
+    const sent=[],calls=[],answers=[],payloads=[];
+    const shared=connectionFixture();
+    const ctx=Object.assign(shared.ctx,{eventSource:events,eventTypes:types,characterId:0,characters:[{avatar:'player.png'}],
         chatId:'demo-A',name1:'作者',name2:'角色',chat:[{mes:'桥边见。'}],
-        ConnectionManagerRequestService:{
-            getSupportedProfiles:()=>[{id:'fake',name:'虚拟导演'}],
-            async sendRequest(id,messages,max,{signal}) {
-                assert.equal(id,'fake');
-                calls.push(messages);
+        ConnectionManagerRequestService:{sendRequest:()=>assert.fail('legacy profile must never run')},
+        ChatCompletionService:{
+            async sendRequest(payload,extract,signal) {
+                assert.equal(extract,true);
+                payloads.push(payload);
+                calls.push(payload.messages);
                 const answer=answers.shift();
                 if(typeof answer==='function') return answer(signal);
                 assert.ok(answer,'unexpected provider call');
                 return {content:JSON.stringify(answer)};
             },
         },
-    };
+    });
     localStorage.setItem('yanDirector:v1:connection',JSON.stringify({mode:'profile:fake',preset:'none',depth:6,tokens:4096}));
     const tt={
         sendMessageAsUser:()=>assert.fail('no bridge send while a director job is active'),
@@ -61,12 +64,12 @@ function fixture(t) {
         },
         waitForGenerationIdle:async()=>{},
     };
-    const services={context:()=>ctx,tt,busy:()=>false,api:{agent:{}},tools:[],bridgeState:{status:'off'}};
+    const services={context:()=>ctx,tt,busy:()=>false,api:shared.api,connections:shared.connections,tools:[],bridgeState:{status:'off'}};
     const diagnostics=createDiagnostics({...services,host:tt,getMode:()=>'full',approve:()=>assert.fail('unexpected prompt')});
     services.diagnostics=diagnostics;
     const layers=[];
     const build=options=>{
-        const panel=createBuiltin(options,{}, {selected_world_info:[]});
+        const panel=createBuiltin(options,{selected_world_info:[]});
         layers.push(panel);
         return panel;
     };
@@ -84,10 +87,10 @@ function fixture(t) {
     }
     // All test state belongs to this isolated document.
     t.after(()=>diagnostics.dispose());
-    return {ctx,events,answers,sent,calls,services,layers,build,dock};
+    return {ctx,events,answers,sent,calls,services,layers,build,dock,shared,payloads};
 }
 
-test('只有砚台：继承旧记录与连接，切换聊天、切页和重新挂载均不重复初始化或请求',async t=>{
+test('只有砚台：继承旧记录而非旧连接，切换聊天、切页和重新挂载均不重复初始化或请求',async t=>{
     const f=fixture(t);
     localStorage.setItem(key('demo-A'),JSON.stringify({direction:'旧版大纲',note:'原来的草稿',rounds:2,
         messages:[{role:'assistant',text:'旧讨论'}],historySettings:{enabled:true,limit:30000}}));
@@ -99,7 +102,10 @@ test('只有砚台：继承旧记录与连接，切换聊天、切页和重新�
     assert.equal(root.parentElement,page.host);
     assert.equal(root.slot,page.pane.querySelector('slot').name);
     assert.equal(directorStatus().embedded,true);
-    assert.equal(field(root,'mode').value,'profile:fake');
+    assert.equal(field(root,'mode'),null);
+    await tick();
+    assert.match(field(root,'connectionInfo').textContent,/目标甲.*model-A/);
+    assert.doesNotMatch(root.textContent,/reference-A|fixture.invalid/);
     assert.equal(field(root,'note').value,'原来的草稿');
     assert.equal(field(root,'direction').value,'旧版大纲');
     assert.equal(field(root,'historyEnabled').checked,true);
@@ -133,6 +139,68 @@ test('只有砚台：继承旧记录与连接，切换聊天、切页和重新�
     assert.equal(document.getElementById('yd-director-live'),null);
 });
 
+test('旧版自定义连接不再生效：仅继承生成参数，原密钥库与连接记录保留，不配置模型也能保存草稿',async t=>{
+    const f=fixture(t),page=f.dock();
+    const original=JSON.stringify({mode:'custom',url:'https://legacy.invalid',model:'old-model',
+        models:['old-model'],preset:'none',depth:4,tokens:777,defaults:true});
+    localStorage.setItem('yanDirector:v1:connection',original);
+    localStorage.setItem('yanDirector:v1:remember','not a credential store');
+    const existing=f.shared.profile;
+    f.shared.profile=null;
+    await page.show();
+    const {root}=f.layers[0];
+    await tick();
+    assert.match(field(root,'connectionInfo').textContent,/原生助手/);
+    assert.equal(field(root,'depth').value,'4');
+    assert.equal(field(root,'tokens').value,'777');
+    assert.equal(field(root,'defaults').checked,true);
+    assert.doesNotMatch(root.innerHTML,/legacy.invalid|old-model|API 密钥/);
+    input(root,'note','未发送的想法');
+    await trigger(root,'ask');
+    assert.equal(field(root,'note').value,'未发送的想法');
+    assert.match(field(root,'status').textContent,/原生助手/);
+    assert.doesNotMatch(field(root,'status').textContent,/已请求/);
+    await trigger(root,'save');
+    assert.deepEqual(JSON.parse(localStorage.getItem('yanDirector:v1:generation')),
+        {preset:'none',depth:4,tokens:777,defaults:true});
+    assert.equal(localStorage.getItem('yanDirector:v1:connection'),original);
+    assert.equal(localStorage.getItem('yanDirector:v1:remember'),'not a credential store');
+    assert.equal(JSON.parse(localStorage.getItem(key('demo-A'))).note,'未发送的想法');
+    assert.equal(f.sent.length+f.calls.length+f.shared.saves.length,0);
+    f.shared.profile=existing;
+    f.answers.push({reply:'OK'});
+    await trigger(root,'test');
+    assert.deepEqual(f.calls,[[{role:'user',content:'请只回复 OK。'}]]);
+    assert.equal(f.payloads[0].model,'model-A');
+    assert.equal(f.payloads[0].max_tokens,64);
+    assert.equal(f.sent.length,0);
+    page.dispose();
+});
+
+test('原生助手换模型后下次讨论自动跟随，讨论不进入助手会话，连跑等待中改连接不发到主聊天',async t=>{
+    const f=fixture(t),page=f.dock();
+    await page.show();
+    const {root}=f.layers[0];
+    await (await f.shared.connections.view()).apply(1);
+    input(root,'note','只在这里说。');
+    f.answers.push({action:'chat',reply:'先讨论。'});
+    await trigger(root,'ask');
+    assert.equal(f.payloads[0].model,'model-B');
+    assert.match(field(root,'thread').textContent,/先讨论/);
+    assert.equal(f.sent.length,0);
+    f.answers.push(()=>{
+        f.shared.profile.model.modelId='other';
+        return {content:JSON.stringify({message:'不应发出。'})};
+    });
+    await trigger(root,'once');
+    assert.match(field(root,'status').textContent,/连接已变化/);
+    assert.equal(f.calls.length,2);
+    assert.equal(f.sent.length,0);
+    assert.equal(f.shared.saves.length,1);
+    assert.doesNotMatch(JSON.stringify(f.calls[1]),/只在这里说|先讨论/);
+    page.dispose();
+});
+
 test('内置讨论 → 计划预览 → 用户采用 → 本地预览 → 单轮，只有最后的明确操作才发送',async t=>{
     const f=fixture(t),page=f.dock();
     await page.show();
@@ -152,6 +220,9 @@ test('内置讨论 → 计划预览 → 用户采用 → 本地预览 → 单轮
     assert.equal(field(root,'direction').value,'去旧桥找人');
     assert.equal(field(root,'board').querySelectorAll('.yd-card').length,2);
     assert.equal(f.calls.length,1);
+    assert.equal(f.payloads[0].model,'model-A');
+    assert.equal(f.payloads[0].secret_id,'reference-A');
+    assert.equal(f.payloads[0].custom_url,'https://fixture.invalid/v1');
     f.answers.push({message:'他在旧桥边停步。'});
     await trigger(root,'preview');
     assert.equal(field(root,'draft').value,'他在旧桥边停步。',field(root,'status').textContent);

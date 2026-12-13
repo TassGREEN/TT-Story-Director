@@ -22,7 +22,7 @@ const list=(section,name,title,description,filters)=>define(section,name,title,
     {...page,filter:choice(filters,'筛选范围，默认 all')});
 
 export const WORKSPACE_TOOLS=[
-    define(library,'tt_workspace','酒馆概览','查询角色与收藏、主聊天预设、世界书与全局挂载、主题的数量，排版和减负开关。capabilities 表示宿主支持，adjustable 为可调项。无资源名称、正文或连接信息；null 表示无法核实。',{}),
+    define(library,'tt_workspace','酒馆概览','查询角色与收藏、预设、世界书与全局挂载、主题的数量，排版与减负开关、共用连接就绪状态。capabilities 表示宿主支持，adjustable 为可调项。不含名称、正文、地址或凭据；null 表示无法核实。',{}),
     list(library,'tt_characters','角色书架','搜索角色名、头像文件名或本地标签。favorites 仅收藏，current 仅当前单聊。用 avatar 区分同名卡。',['all','favorites','current']),
     define(library,'tt_open_character','打开角色','用 tt_characters 的 avatar 切换主聊天，不指定存档。TT 可能创建首个存档或触发绑定；不发送消息。须确认，不自动重试。',
         {avatar:string(240,'书架中的 avatar 原值，不接受路径、序号或角色名')},['avatar'],true),

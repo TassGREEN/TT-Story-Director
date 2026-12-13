@@ -1,0 +1,85 @@
+// Explicit, opt-in smoke test of a running TT via a fresh stdio MCP client.
+// No clicks, screenshots, model calls, approval requests or permission changes.
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {basename,isAbsolute} from 'node:path';
+import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
+import {CATALOG,ID,LEGACY_ID,VERSION} from '../catalog.js';
+import {BRIDGE_TOOLS,MODES,permits} from '../bridge/contract.js';
+import {installed} from '../bridge/transport.mjs';
+
+function check(ok) {
+    if(!ok) throw Error('check failed');
+}
+
+let step='启动';
+async function verify(dir,requireShared) {
+    check(dir && isAbsolute(dir));
+    const child=spawn(process.execPath,[fileURLToPath(new URL('../bridge/server.mjs',import.meta.url)),'--dir',dir],
+        {stdio:['pipe','pipe','ignore'],windowsHide:true});
+    const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+    const done=once(child,'exit').catch(()=>[-1]);
+    const timer=setTimeout(()=>child.stdin.end(),45000);
+    let seq=0;
+    async function call(method,params) {
+        step=params?.name??method;
+        const id=++seq;
+        child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
+        const reply=JSON.parse((await lines.next()).value);
+        check(reply.id===id && reply.result && !reply.result.isError);
+        return reply.result;
+    }
+    async function read(name,args={}) {
+        const tool=BRIDGE_TOOLS.find(t=>t.name===name);
+        check(tool && !tool.confirm && !tool.write);
+        return (await call('tools/call',{name,arguments:args})).structuredContent;
+    }
+    try {
+        const hello=await call('initialize',{protocolVersion:'2025-11-25',capabilities:{},
+            clientInfo:{name:'tt-workbench-check',version:VERSION}});
+        check(hello.serverInfo.version===VERSION);
+        child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
+        const {tools}=await call('tools/list',{});
+        check(tools.length===BRIDGE_TOOLS.length && BRIDGE_TOOLS.every(t=>tools.some(item=>item.name===t.name)));
+        const status=await read('tt_status');
+        const mode=status.bridgeMode;
+        check(status.version===VERSION && MODES.includes(mode) && status.rememberedMode===mode);
+        const granted=BRIDGE_TOOLS.filter(t=>permits(mode,t.mode));
+        check(granted.length===status.availableTools.length && granted.every(t=>status.availableTools.includes(t.name)));
+        const plugin=await read('tt_inspect',{id:basename(dir)===LEGACY_ID.split('/').at(-1)?LEGACY_ID:ID});
+        check(plugin.enabled && plugin.entry && plugin.marker && plugin.version===VERSION && !plugin.issues.length);
+        const report={version:VERSION,mode,discovered:tools.length,granted:granted.length,builtin:status.director.source==='builtin'};
+        if(permits(mode,'debug')) {
+            const {session,connection,restartReady}=await read('tt_workspace');
+            check(session.registered===CATALOG.length && !session.failed.length);
+            report.registered=session.registered;
+            report.restartReady=typeof restartReady==='boolean'?restartReady:null;
+            report.connection=connection?Object.fromEntries(['shared','profileConfigured','connectionStored',
+                'bindingResolved','directorReady','canSelect','nativeSettingsAvailable'].map(k=>{
+                check(typeof connection[k]==='boolean');
+                return [k,connection[k]];
+            })):null;
+            const {events}=await read('tt_events');
+            check(events.some(e=>e.source==='codex' && e.name==='tt_workspace' && e.status==='ok'));
+        }
+        console.log(JSON.stringify(report));
+        step='共用连接（需调试或完整控制档、已配置助手及内置导演）';
+        if(requireShared) check(report.builtin && report.connection && Object.values(report.connection).every(Boolean));
+    } finally {
+        clearTimeout(timer);
+        child.stdin.end();
+        check((await done)[0]===0);
+    }
+}
+
+try {
+    const args=process.argv.slice(2);
+    const shared=args.includes('--require-shared');
+    if(shared) args.splice(args.indexOf('--require-shared'),1);
+    check(!args.length || (args.length===2 && args[0]==='--dir'));
+    await verify(args[1]??installed,shared);
+} catch {
+    console.error('实机只读验收未通过：'+step+'。请检查 TT、版本、安装目录和现有调试桥权限。');
+    process.exitCode=1;
+}

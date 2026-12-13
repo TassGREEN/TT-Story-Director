@@ -2,14 +2,14 @@ import {boot} from './app.js';
 
 // Keep TT's own composer and generation route. Unlike the standalone entry,
 // the bundled engine owns no menu, extension updater, or second background task.
-export function createBuiltin({context,tt,busy,bridgeBusy,reopen},openai,worldInfo) {
+export function createBuiltin({context,tt,busy,bridgeBusy,reopen,connections,manage},worldInfo) {
     const {eventSource:events,eventTypes:types}=context();
     if(!events?.on || !(events.removeListener || events.off) || !types?.CHAT_CHANGED)
         throw Error('当前酒馆缺少故事导演所需的聊天事件，请重开 TT 后再试。');
     const listeners=[];
     const input=()=>document.getElementById('send_textarea');
     const host={
-        context,input,events,types,reopen,
+        context,input,events,types,reopen,connections,manage,
         listen(type,handler) {
             events.on(type,handler);
             listeners.push([type,handler]);
@@ -36,7 +36,7 @@ export function createBuiltin({context,tt,busy,bridgeBusy,reopen},openai,worldIn
         panel?.mini.remove();
     }
     try {
-        panel=boot(host,openai.createGenerationParameters);
+        panel=boot(host);
         document.body.append(panel.root,panel.mini);
         return {...panel,dispose};
     } catch(error) {

@@ -7,12 +7,15 @@ import {EventEmitter} from 'node:events';
 import {readFile} from 'node:fs/promises';
 import {setTimeout as wait} from 'node:timers/promises';
 import {Window} from 'happy-dom';
+import {connectionFixture} from './connection-fixture.mjs';
 
 const base=new URL('../',import.meta.url);
 const manifest=JSON.parse(await readFile(new URL('manifest.json',base),'utf8'));
 const on='ttWorkbench:bridge:v1',mode='ttWorkbench:bridge:mode:v1';
 const imported=new Set();
+const targetPath='/scripts/tauritavern/agent/model-target-llm-connection.js';
 const modules=new Map([
+    [targetPath,'export * from "'+new URL('./connection-fixture.mjs',import.meta.url).href+'";'],
     ['/script.js','export const isGenerating=()=>false;'],
     ['/scripts/extensions.js','export const extensionNames=[];'],
     ['/scripts/openai.js','export function createGenerationParameters(){throw Error("unexpected generation");}'],
@@ -98,9 +101,9 @@ test('安装包入口：没有独立导演与原生助手模型，仍可从魔�
     assert(panel,'missing director');
     assert.equal(panel.dataset.twBundled,'true');
     assert.equal(panel.hidden,false);
-    assert.deepEqual([...panel.querySelectorAll('[data-tab]')].map(b=>b.textContent),['商量剧情','编排与代写','连接与预设']);
+    assert.deepEqual([...panel.querySelectorAll('[data-tab]')].map(b=>b.textContent),['商量剧情','编排与代写','导演设置']);
     assert.deepEqual((await page.status()).director,{source:'builtin',loaded:true,embedded:true,busy:false});
-    assert.deepEqual(imported,new Set([...modules.keys()].filter(key=>key!=='/scripts/power-user.js')));
+    assert.deepEqual(imported,new Set(['/scripts/extensions.js','/script.js','/scripts/world-info.js']));
     panel.querySelector('[data-tab=talk]').click();
     const note=panel.querySelector('[data-d=note]');
     note.value='虚拟草稿';note.dispatchEvent(new Event('input',{bubbles:true}));
@@ -112,6 +115,56 @@ test('安装包入口：没有独立导演与原生助手模型，仍可从魔�
     assert.deepEqual(page.requests,[]);
     await page.close();
     assert.equal(page.events.listenerCount('CHAT_CHANGED'),0);
+});
+
+test('正式入口：导演和助手进入同一连接管理页，脚本不能确认切换，原生设置不重复开关',async t=>{
+    const page=await launch(t),f=connectionFixture();
+    const api=window.__TAURITAVERN__.api;
+    api.agent.sessions=f.api.agent.sessions;
+    api.llmConnections=f.api.llmConnections;
+    Object.assign(page.ctx,f.ctx);
+    const toggle=document.createElement('div');
+    toggle.id='sys-settings-button';
+    toggle.innerHTML='<div class="drawer-toggle"></div><div id="rm_api_block"></div>';
+    document.body.append(toggle);
+    let opens=0;
+    toggle.firstElementChild.onclick=()=>{opens++;toggle.lastElementChild.classList.add('openDrawer');};
+    await page.go('故事导演');
+    const director=document.getElementById('yd-story-director');
+    await until(()=>director.querySelector('[data-d=connectionInfo]').textContent.includes('目标甲'));
+    assert(imported.has(targetPath));
+    assert.equal(director.querySelector('input[type=password],input[type=url],[data-d=fetch],[data-d=mode]'),null);
+    director.querySelector('[data-tab=setup]').click();
+    await director.querySelector('[data-d=manage]').onclick();
+    const byLabel=label=>page.shadow.querySelector('button[aria-label="'+label+'"]');
+    const panel=page.shadow.querySelector('.connection-panel');
+    assert.equal(panel.dataset.ttSensitive,'true');
+    assert.equal(director.hidden,true);
+    assert.doesNotMatch(panel.innerHTML,/reference-A|fixture.invalid|model-target-|type="password"/);
+    const select=panel.querySelector('select');
+    assert.equal(select.value,'0');
+    select.value='1';select.dispatchEvent(new Event('change'));
+    const pending=byLabel('应用模型目标').onclick();
+    const dialog=page.shadow.querySelector('dialog');
+    assert(dialog.open);
+    assert.match(dialog.textContent,/目标乙.*model-B.*所有原生助手会话.*内置故事导演/);
+    dialog.querySelector('.primary').click();
+    assert(dialog.open);
+    dialog.querySelector('.actions button').click();
+    await pending;
+    byLabel('酒馆 API 设置').click();
+    assert.equal(opens,1);
+    assert(page.shadow.querySelector('.frame').hidden);
+    document.getElementById('tt-workbench-launch').click();
+    await until(()=>page.shadow.querySelector('.connection-panel')!==panel && byLabel('酒馆 API 设置'));
+    byLabel('酒馆 API 设置').click();
+    assert.equal(opens,1);
+    await page.go('助手');
+    await byLabel('助手配置').onclick();
+    assert.match(page.shadow.querySelector('.connection-panel').textContent,/助手当前使用：目标甲/);
+    assert.deepEqual(f.saves,[]);
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(page.requests,[]);
 });
 
 test('升级与冷启动：保留原档位，切回只读也会保存，关闭后重启不联网；弹窗不能用脚本确认',async t=>{

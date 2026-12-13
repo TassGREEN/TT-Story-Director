@@ -3,10 +3,7 @@ export function inventory(ctx) {
     const manager = ctx.getPresetManager?.('openai');
     const names = manager?.getPresetList()?.preset_names ?? [];
     const active = manager?.getSelectedPresetName?.() || '';
-    let profiles = [];
-    try { profiles = ctx.ConnectionManagerRequestService?.getSupportedProfiles?.() ?? []; } catch { /* disabled */ }
-    return { names: Array.isArray(names) ? [...names] : Object.keys(names), active,
-        profiles: profiles.map(({ id, name }) => ({ id, name: name || id })) };
+    return { names: Array.isArray(names) ? [...names] : Object.keys(names), active };
 }
 
 export function getPreset(ctx, id) {

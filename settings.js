@@ -1,26 +1,20 @@
 import {CATALOG,VERSION,toolId} from './catalog.js';
 import {BRIDGE_TOOLS, LABELS, MODES, permits} from './bridge/contract.js';
 import {allowed,saveTools} from './profile.js';
+import {connectionPanel} from './connection-panel.js';
 import {div,el,row,spread,hint,flag,btn,text,empty,heading,icon} from './elements.js';
 
 export async function settingsView(services,ui) {
     const {api}=services;
-    const {profile}=await api.agent.sessions.profile.load();
+    let profile;
+    try {profile=(await api.agent.sessions.profile.load()).profile;} catch { /* keep the native links available */ }
+    const connection=await connectionPanel(services,ui,profile);
+    const header=heading('助手设置','在这里选择共用模型，单独授权工作台工具。');
+    if(!profile) return div('stack',header,connection,empty('助手工具尚不可配置','先在原生助手保存配置，再刷新本页。'));
     const registered=await services.tools;
     const available=registered.filter(t=>t.ok);
     const before=allowed(profile);
     const choices=new Set(before);
-    const config=btn('打开原生助手',()=>{
-        const toggle=document.querySelector('#advanced-formatting-button .drawer-toggle');
-        if(!toggle) return ui.toast('找不到 A 抽屉，请检查「应用内助手」是否启用。',true);
-        ui.hide();
-        if(!document.querySelector('#AdvancedFormatting.openDrawer')) toggle.click();
-    },{symbol:'chat'});
-    const help=div('panel spread',
-        div('stack',row(el('strong','','原生助手'),flag(profile?'已配置':'尚未配置',profile?'green':'gold')),
-            hint('模型和预设沿用 A 抽屉。这里的工具选择对所有助手对话生效，下一次发送时使用。')),config);
-    const header=heading('助手设置','每个工具都可以单独授权。');
-    if(!profile) return div('stack',header,help,empty('先选一个助手模型','进入 A 抽屉选择模型并保存，然后回到这里刷新。'));
     const checks=[];
     const save=btn('保存工具选择',async()=>{
         if (save.disabled) return;
@@ -65,7 +59,7 @@ export async function settingsView(services,ui) {
             hint(t.description))));
     }
     update();
-    return div('stack',header,help,div('panel stack',
+    return div('stack',header,connection,div('panel stack',
         spread(el('h3','','工作台工具'),flag(available.length+' / '+CATALOG.length+' 可用')),
         hint('在助手里直接说需求，例如“看看我收藏了哪些角色”或“把字号调到 110%，减少动画”。只读工具不改设置，目录名称仍需预览确认。'),
         ...Array.from(groups,([title,items])=>div('stack',el('h4','',title),div('tool-grid',...items))),

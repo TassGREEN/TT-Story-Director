@@ -1,8 +1,6 @@
 import { mountPanel } from './panel.js';
 import { createController } from './controller.js';
 import { inventory, compilePreset, getPreset } from './preset.js';
-import { loadModels, complete, baseUrl } from './api.js';
-import { putKey, forgetKey } from './vault.js';
 import { makeMessages, parseOutput } from './prompt.js';
 import { brief, pendingContext, discussContext, propose } from './dialogue.js';
 import { arrange, batchSize, checkPlan, excerpt, signature, turnContext } from './outline.js';
@@ -38,37 +36,26 @@ function delay(signal) {
     });
 }
 
-export function boot(host, buildParams) {
+export function boot(host) {
     const ui=mountPanel();
     const { el, root, mini, tab }=ui;
     const command=createController(host);
     const read=createReader(host.context,command);
     const ctx=host.context;
-    const savedHosts=new Set(load('remember',{endpoints:[]}).endpoints);
-    let models=[], service='', forgetUntil=0;
-    function address() {
-        try { return baseUrl(el.url.value); } catch { return ''; }
+    let connectionSeq=0;
+    async function showConnection() {
+        const seq=++connectionSeq;
+        let view;
+        try {view=await host.connections.view();} catch { /* host not ready */ }
+        if(seq!==connectionSeq) return;
+        el.modelHint.textContent=view?.ready?view.label:'请检查助手连接';
+        el.connectionInfo.textContent=view?.issue || view?.label || '请在助手设置中检查 API 连接。';
+        el.modelHint.title='管理 API 连接 · '+el.connectionInfo.textContent;
     }
-    function refreshKey() {
-        const known=savedHosts.has(address());
-        el.key.placeholder=known?'已保存，留空沿用 · 输入可替换':'无需密钥时留空';
-        el.keyInfo.textContent=known?'此地址的密钥已加密保存在本机。':'点击保存后，密钥将按 API 地址加密保存在本机。';
-        el.forget.hidden=!known;
-        forgetUntil=0;
-    }
-    function showModels(list,current,auto=false) {
-        models=[...new Set(list.filter(id=>typeof id==='string' && id.trim()))];
-        const selected=models.includes(current) ? current : auto && !current ? models[0] : '';
-        fill(el.models,[...models.map(id=>[id,id]),['','手动填写模型 ID…']],selected||'');
-        el.models.hidden=!models.length;
-        el.modelLabel.htmlFor=models.length?'yd-model-list':'yd-manual-model';
-        if (models.length) el.models.parentElement.after(el.model);
-        else el.fetch.before(el.model);
-        el.model.value=selected||current||'';
-        el.model.hidden=Boolean(selected);
-        el.models.title=selected||'手动填写模型 ID';
-        el.count.textContent=models.length ? '共 '+models.length+' 个模型 · 可在列表末尾选择手动填写' : '填写地址和密钥后点「拉取模型」，也可直接手填。';
-        el.fetch.textContent=models.length?'刷新列表':'拉取模型';
+    async function prepareRequest(current=job) {
+        if(!host.connections) throw Error('请在助手设置中检查 API 连接。');
+        current.checkConnection=true;
+        current.request=await host.connections.begin(current.aborter.signal);
     }
     let room='', messages=[], job=null, anchor='', clearUntil=0;
     let plan=null, resetUntil=0, offer=null, agreedRounds=null;
@@ -179,38 +166,19 @@ export function boot(host, buildParams) {
     }
 
     function showOptions() {
-        el.custom.hidden = el.mode.value!=='custom';
         el.presetInfo.textContent = el.preset.value==='none'
             ? '仅使用上方导演预设。主聊天照常使用自己的预设。'
             : '读取已启用的提示词、宏和常用采样参数。不运行预设脚本，也不切换主预设。';
     }
-    function options(mode,preset) {
+    function options(preset) {
         const catalog=inventory(ctx());
-        fill(el.mode, [['custom','独立 API · OpenAI 兼容'],['current','跟随酒馆当前连接'],
-            ...catalog.profiles.map(p=>['profile:'+p.id,'酒馆连接 · '+p.name])],mode);
         fill(el.preset,[['none','仅导演预设 · 不叠加'],['active','跟随当前预设'+(catalog.active?' · '+catalog.active:'')],
             ...catalog.names.map(n=>['preset:'+n,n])],preset);
         showOptions();
     }
-    function connection() {
-        return { mode:el.mode.value,key:el.key.value.trim(),url:el.url.value.trim(),model:el.model.value.trim(),
-            savedFor:savedHosts.has(address())?address():'',
-            preset:el.preset.value,defaults:el.defaults.checked,
+    function generationOptions() {
+        return {preset:el.preset.value,defaults:el.defaults.checked,
             tokens:number(el.tokens,256,32768,'输出上限'),depth:number(el.depth,1,12,'上下文条数') };
-    }
-    async function persistConnection() {
-        const { key, savedFor, ...publicData }=connection();
-        if (publicData.mode==='custom' && (!publicData.url || !publicData.model))
-            throw Error('独立 API 需要地址和模型 ID。');
-        const endpoint=publicData.url ? baseUrl(publicData.url) : '';
-        if (publicData.mode==='custom' && key) {
-            await putKey(endpoint,key);
-            savedHosts.add(endpoint);
-            save('remember',{endpoints:[...savedHosts]},true);
-            el.key.value='';
-            refreshKey();
-        }
-        save('connection',{...publicData,models},true);
     }
     function roomChanged() {
         const key=chatKey(ctx());
@@ -244,7 +212,7 @@ export function boot(host, buildParams) {
     }
     function open() {
         roomChanged();
-        if (!job) {options(el.mode.value,el.preset.value);renderWorldSettings();}
+        if (!job) {options(el.preset.value);renderWorldSettings();void showConnection();}
         root.hidden=false; mini.hidden=true;
         el.thread.scrollTop=el.thread.scrollHeight;
     }
@@ -297,6 +265,7 @@ export function boot(host, buildParams) {
             const isError=el.status.dataset.error==='true';
             job=null; lock(false);
             if (current.running) drawPlan(); else refreshPlan();
+            if(current.checkConnection && !root.hidden) void showConnection();
             if (current.review && !aborter.signal.aborted && room===current.room && !root.hidden && offer)
                 showOffer(el,offer,spec(),plan);
             if (root.hidden && current.room===room && !aborter.signal.aborted)
@@ -323,8 +292,11 @@ export function boot(host, buildParams) {
             if (opts.worldSettings?.mode!=='off') el.worldReadInfo.textContent=loreSummary(lore);
             const memory=readHistory(opts,rows,signal);
             const prompt=makeMessages(kind,opts,rows,discussion,template,stage,lore.books,memory);
-            if (job) job.calls++;
-            const raw=await complete(context,config,prompt,template.sample,signal,buildParams);
+            const raw=await job.request({messages:prompt,sample:template.sample,tokens:config.tokens,defaults:config.defaults,
+                beforeSend:()=>{
+                    if(opts.key!==chatKey(ctx())) throw Error('聊天已切换，本次未发送给导演。');
+                    job.calls++;
+                }});
             signal.throwIfAborted();
             if (opts.key!==chatKey(ctx())) throw Error('聊天已切换，结果未写入。');
             return parseOutput(kind,raw);
@@ -445,49 +417,18 @@ export function boot(host, buildParams) {
         }
     });
 
-    el.mode.onchange=el.preset.onchange=showOptions;
-    el.url.oninput=()=>{
-        const next=address();
-        if (next===service) return;
-        if (service) el.key.value='';
-        service=next; showModels([], ''); refreshKey();
-    };
-    el.models.onchange=()=>{
-        const id=el.models.value;
-        el.model.hidden=Boolean(id);
-        el.models.title=id || '手动填写模型 ID';
-        if (id) el.model.value=id;
-        else { el.model.focus(); el.model.select(); }
-    };
-    el.forget.onclick=()=>work('本机密钥',async()=>{
-        const endpoint=address();
-        if (!endpoint || !savedHosts.has(endpoint)) throw Error('此地址没有已保存的密钥。');
-        if (Date.now()>forgetUntil) {
-            forgetUntil=Date.now()+5000;
-            return '5 秒内再点一次“忘记密钥”，仅移除此地址的导演密钥。';
-        }
-        await forgetKey(endpoint);
-        savedHosts.delete(endpoint);
-        save('remember',{endpoints:[...savedHosts]},true);
-        el.key.value='';refreshKey();
-        return '已忘记此地址的密钥。';
-    },{needsChat:false});
-    el.save.onclick=()=>work('正在保存导演连接',async()=>{
-        await persistConnection();
+    el.preset.onchange=showOptions;
+    el.manage.onclick=el.modelHint.onclick=()=>host.manage?.();
+    el.save.onclick=()=>work('正在保存导演设置',async()=>{
+        save('generation',generationOptions(),true);
         editor.persist();
         tab('talk');
-        return el.mode.value==='custom'&&savedHosts.has(address())?'连接已保存，下次会自动使用此地址的密钥。':'导演连接已保存。';
+        return '导演设置已保存。API 连接跟随砚台助手。';
     },{needsChat:false});
-
-    el.fetch.onclick=()=>work('正在拉取模型',async signal=>{
-        const models=await loadModels(ctx(),connection(),signal);
-        signal.throwIfAborted();
-        showModels(models,el.model.value.trim(),true);
-        return '接口返回 '+models.length+' 个模型，已显示全部可选 ID。';
-    },{needsChat:false});
-    el.test.onclick=()=>work('测试导演连接',async signal=>{
-        await complete(ctx(),connection(),[{role:'user',content:'请只回复 OK。'}],{},signal,buildParams);
-        return '导演模型已返回文本，连接正常。';
+    el.test.onclick=()=>work('正在测试助手连接',async (signal,current)=>{
+        await prepareRequest(current);
+        await current.request({messages:[{role:'user',content:'请只回复 OK。'}],tokens:64,defaults:true});
+        return '共用模型已返回文本，连接正常。';
     },{needsChat:false});
 
     function decision(label) {
@@ -614,7 +555,8 @@ export function boot(host, buildParams) {
             const note=el.note.value.trim();
             if (extract && !messages.some(m=>m.role==='assistant')) throw Error('请先和导演交流，再提炼大纲。');
             if (!extract && !note) throw Error('先写下想和导演商量的事。');
-            const config=connection();
+            const config=generationOptions();
+            await prepareRequest(current);
             const state=await read(config.depth);
             signal.throwIfAborted();
             if (state.busy) throw Error('请等当前回复完成再讨论。');
@@ -707,7 +649,9 @@ export function boot(host, buildParams) {
 
     el.arrange.onclick=()=>work('正在读取大纲',async signal=>{
         const opts={...settings(),rounds:number(el.rounds,1,50,'总轮数')};
-        const cfg=connection(), before=await read(opts.depth);
+        const cfg=generationOptions();
+        await prepareRequest();
+        const before=await read(opts.depth);
         const next=await buildPlan(plan,opts,cfg,before,signal);
         signal.throwIfAborted();
         const old=plan;
@@ -721,7 +665,7 @@ export function boot(host, buildParams) {
     });
 
     function player(options) {
-        const writer=makeWriter(connection(),options);
+        const writer=makeWriter(generationOptions(),options);
         return {
             read, between:delay,
             write:(rows,signal,index)=>writer('compose',rows,signal,[],options.plan
@@ -737,6 +681,7 @@ export function boot(host, buildParams) {
     }
     el.preview.onclick=()=>work('导演正在代写',async signal=>{
         const opts=runOptions();
+        await prepareRequest();
         const draft=await nextLine(player(opts),opts,signal);
         signal.throwIfAborted();
         el.draft.value=draft.text;el.manual.open=true;
@@ -751,6 +696,7 @@ export function boot(host, buildParams) {
             const opts={...base,rounds,draft:el.draft.value,anchor};
             const total=base.plan?base.rounds:rounds;
             current.done=base.offset;
+            if(rounds>1 || !opts.draft.trim()) await prepareRequest(current);
             remember(true);
             await play(player(opts),opts,signal,({phase,done:relative,line,reply,count})=>{
                 const done=relative+base.offset;
@@ -796,14 +742,17 @@ export function boot(host, buildParams) {
         });
     }
     if (host.types.GENERATION_STOPPED) host.listen(host.types.GENERATION_STOPPED,()=>{if(job?.running)cancel('收到酒馆停止指令');});
-    const initial=load('connection',{mode:'custom',preset:'none',depth:6,tokens:4096,defaults:false});
-    options(initial.mode,initial.preset);
-    el.url.value=initial.url||''; el.model.value=initial.model||'';
-    service=address(); refreshKey();
-    showModels(Array.isArray(initial.models)?initial.models:[],el.model.value);
-    el.tokens.value=initial.tokens; el.depth.value=initial.depth;
-    el.defaults.checked=Boolean(initial.defaults);
+    for(const k of ['MODEL_TARGET_CREATED','MODEL_TARGET_UPDATED','MODEL_TARGET_DELETED']) {
+        if(host.types[k]) host.listen(host.types[k],()=>{if(!root.hidden) void showConnection();});
+    }
+    // Carry forward only non-connection options. Never open the old key vault,
+    // fetch its models, or write to the standalone director's connection record.
+    const saved=load('generation',{});
+    const {preset='none',tokens=4096,depth=6,defaults=false}=saved.preset?saved:load('connection',{});
+    options(preset);
+    el.tokens.value=tokens; el.depth.value=depth;
+    el.defaults.checked=Boolean(defaults);
     roomChanged();
-    tab(initial.mode==='custom' && !initial.model ? 'setup':'talk');
+    tab('talk');
     return {root,mini,open,hide:ui.hide,stop:()=>cancel('工作台已关闭')};
 }

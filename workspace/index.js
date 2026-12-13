@@ -1,4 +1,5 @@
 import { BridgeFault } from '../bridge/contract.js';
+import { directorStatus } from '../director-dock.js';
 import { sharePage } from './common.js';
 import { characterCounts, characters, openCharacter, presets, selectPreset, setWorldbook, worldbookCounts, worldbooks, canSetWorldbook } from './library.js';
 import { canSetTheme, displayState, setDisplay, themes } from './display.js';
@@ -9,9 +10,10 @@ function optional(read) {
 
 // Availability is per feature. An absent preset manager must not disable
 // the bookshelf. Never include a card, title, prompt or raw host error here.
-async function overview({context,host,loadWorld,loadPower,getTools}) {
-    const [world,power,registration]=await Promise.all([
+async function overview({context,host,loadWorld,loadPower,getTools,connections,restartReady}) {
+    const [world,power,registration,summary,ready]=await Promise.all([
         loadWorld().catch(()=>null),loadPower().catch(()=>null),getTools?.(),
+        connections?.summary().catch(()=>null),restartReady?.().catch(()=>null),
     ]);
     const ctx=context();
     const cards=optional(()=>characterCounts(ctx));
@@ -19,7 +21,10 @@ async function overview({context,host,loadWorld,loadPower,getTools}) {
     const themeCount=optional(()=>themes(ctx).length);
     const manager=optional(()=>ctx.getPresetManager());
     const save=typeof host?.saveSettings==='function';
+    const shared=directorStatus().source==='builtin';
     return {
+        connection:summary?{...summary,shared,directorReady:shared && summary.directorReady}:null,
+        ...(restartReady?{restartReady:ready}:{}),
         counts:{characters:cards?.characters??null,favorites:cards?.favorites??null,
             presets:optional(()=>presets(ctx).length),worldbooks:books?.worldbooks??null,
             globalWorldbooks:books?.globalWorldbooks??null,themes:themeCount},

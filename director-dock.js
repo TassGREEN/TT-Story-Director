@@ -18,10 +18,10 @@ export function directorStatus() {
 }
 
 async function loadRuntime() {
-    const [runtime,openai,worldInfo]=await Promise.all([
-        import('./director/runtime.js'),import('/scripts/openai.js'),import('/scripts/world-info.js'),
+    const [runtime,worldInfo]=await Promise.all([
+        import('./director/runtime.js'),import('/scripts/world-info.js'),
     ]);
-    return options=>runtime.createBuiltin(options,openai,worldInfo);
+    return options=>runtime.createBuiltin(options,worldInfo);
 }
 
 function standalone(root) {
@@ -34,7 +34,7 @@ function standalone(root) {
     return {root,mini,open:()=>show.click(),hide:()=>close.click()};
 }
 
-export function createDirectorDock({host,services,reopen,hide,onBusy,load=loadRuntime}) {
+export function createDirectorDock({host,services,reopen,hide,onBusy,manage,load=loadRuntime}) {
     let builtin,active,loading,observed,observer,disposed=false,sequence=0;
     function observe(root) {
         if(!root || root===observed) return;
@@ -90,7 +90,7 @@ export function createDirectorDock({host,services,reopen,hide,onBusy,load=loadRu
                 if(find('yd-director-live') || builtin) throw Error('检测到未完成的导演实例，请重开 TT。');
                 try {
                     builtin=create({tt:services.tt,context:services.context,busy:services.busy,
-                        bridgeBusy:services.diagnostics.isWorking,reopen});
+                        connections:services.connections,bridgeBusy:services.diagnostics.isWorking,reopen,manage});
                 } catch {
                     throw Error('内置故事导演初始化失败。请核对酒馆版本和聊天事件后再试。');
                 }

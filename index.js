@@ -3,6 +3,9 @@ import { createDiagnostics } from './diagnostics.js';
 import { deferToPrimary } from './diagnostics-plugins.js';
 import { createBridge } from './bridge/client.js';
 import { createPreferences } from './bridge/preferences.js';
+import { createConnections } from './connections.js';
+import { directorStatus } from './director-dock.js';
+import { savingProfile } from './profile.js';
 
 const fail=message=>globalThis.toastr?.error?.(message,'砚台');
 function installEntries(show) {
@@ -50,8 +53,21 @@ function start(extensions,tt) {
     const busy=()=>Boolean(tt.isGenerating?.() || tt.is_send_press || document.body.dataset.generating==='true');
     let panel,opening,bridgeState={status:'off',message:''};
     const preferences=createPreferences();
+    const working=()=>busy() || tt.isChatSaving || tt.canSubmitAgentGuidance?.('x') ||
+        directorStatus().busy || diagnostics.isWorking();
+    const connections=createConnections({api,context,busy:working});
+    // Aggregate only. This is a best-effort preflight, not an exit command.
+    async function restartReady() {
+        const {activeRuns}=await api.agent.sessions.list();
+        const composer=document.getElementById('send_textarea');
+        if(!Array.isArray(activeRuns) || !composer) return null;
+        return !(working() || activeRuns.length || savingProfile(api) || panel?.pending ||
+            composer.value.length || document.querySelector('.ttia-composer textarea')?.value.length ||
+            document.getElementById('file_form_input')?.files?.length ||
+            document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea'));
+    }
     const services={
-        api,context,busy,tt,
+        api,context,busy,tt,connections,
         get bridgeState(){return bridgeState;},
         get bridgeEnabled(){return bridge.enabled;},
         get bridgeMode(){return bridge.mode;},
@@ -68,7 +84,7 @@ function start(extensions,tt) {
             await writeClipboardText(text);
         },
     };
-    const diagnostics=createDiagnostics({api,extensions,context,busy,host:tt,getMode:()=>bridge.mode,
+    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,restartReady,host:tt,getMode:()=>bridge.mode,
         getRememberedMode:preferences.mode,getTools:()=>registered,
         approve:async item=>(await getPanel()).approve(item),
         onEvent:event=>panel?.onEvent(event),

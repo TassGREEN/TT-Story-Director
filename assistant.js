@@ -222,6 +222,7 @@ export function createAssistant(services,ui) {
     void loadMarkdown().then(()=>{items=null;draw();}).catch(()=>{});
     return {main,sidebar,refresh,prefill,control,resize,
         show:()=>{resize();if(feed.scrollTop===0 && !s.hasOlder) feed.scrollTop=feed.scrollHeight;},
-        saved:value=>{profile=value;drawWelcome();draw();},
+        get pending(){return Boolean(starting || s.busy || s.activeRuns.length || drafts.size || draft.value);},
+        saved:value=>{loadSeq++;profile=value;drawWelcome();draw();},
         dispose:()=>{loadSeq++;control.dispose();drafts.clear();}};
 }

@@ -20,7 +20,7 @@ const states = ['ok','error','start','cancelled'];
 const cancellation = () => new DiagnosticError('已取消操作。');
 
 export function createDiagnostics({api,extensions,context,busy,approve,onEvent,host,getMode=()=>'read',getRememberedMode=getMode,
-    getTools,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
+    getTools,connections,restartReady,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
     const events = [], listeners = [];
     let disposed = false, reloadRequired = false, pending = null, saved = 0;
     const jobs=createJobs(record);
@@ -150,6 +150,7 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         if (name==='tt_events') return {events:events.slice()};
         const confirm=(prompt,commit)=>review(tool,args,meta,prompt,commit);
         const controls={api,host,extensions,context,jobs,review:confirm,source,getTools,loadWorld,loadPower,
+            connections,restartReady:external?restartReady:null,
             signal:signal??new AbortController().signal,markReload:()=>{reloadRequired=true;},
             read:(op,params)=>execute(op,params,meta)};
         record(name,source,'start');

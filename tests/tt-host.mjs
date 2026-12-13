@@ -19,7 +19,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
     const generated=[];
     fixture.backend.handle=request=>{
         const res=direct(request);
-        if(request.url.endsWith('/generate')) generated.push(request.url);
+        if(request.url.endsWith('/generate')) generated.push({url:request.url,payload:JSON.parse(request.body)});
         if(request.url==='/api/settings/get'){
             const payload=JSON.parse(res.body);
             const cfg=JSON.parse(payload.settings);
@@ -142,6 +142,78 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         assert.equal(opened.changed,true);
         assert.equal(ctx().characters[ctx().characterId].avatar,second.avatar);
         assert.deepEqual(generated,[]);
+
+        // Use TT's Session save, Model Target conversion, LLM connection API,
+        // ChatCompletionService and real Web Host request routing. Only IPC
+        // persistence is in-memory; generation ends in the offline replay fixture.
+        const {createConnections}=(await load(path('connections.js'))).namespace;
+        const {installLlmConnectionsApi}=(await load('tauri/main/api/llm-connection.js')).namespace;
+        const {createAgentSessionsApi}=(await load('tauri/main/api/agent-sessions.js')).namespace;
+        const target={kind:'tauritavern.modelTarget',mode:'cc',id:'Offline-Case',name:'Demo target',
+            api:'custom_openai_responses',model:'fixture-model','api-url':'https://replay.invalid/v1',
+            secretRef:{key:'api_key_custom',id:'fixture-ref'},adapterHints:{openaiResponsesMode:'websocket'}};
+        const manager=ctx().extensionSettings.connectionManager??={};
+        manager.modelTargets=[target];
+        const initial={id:'in-app-assistant',model:{mode:'connectionRef',connectionRef:'old',modelId:'before'},
+            preset:{mode:'ref',ref:{name:'Agent'}},tools:{allow:['other'],deny:[]},instructions:{agentSystemPrompt:'agent-only'}};
+        let profile=json(initial),connection;
+        const writes=[];
+        const safeInvoke=async(command,{dto}={})=>{
+            switch(command) {
+                case 'load_agent_session_profile': return {profile:json(profile)};
+                case 'list_agent_sessions': return {sessions:[],activeRuns:[]};
+                case 'load_llm_connection': return {connection:connection?.id===dto.connectionId?json(connection):null};
+                case 'save_llm_connection': writes.push('connection');connection=json(dto.connection);return {};
+                case 'save_agent_session_profile': writes.push('profile');profile=json(dto.profile);return {};
+                default: assert.fail('unexpected IPC '+command);
+            }
+        };
+        const previous=api.llmConnections;
+        try {
+            installLlmConnectionsApi({safeInvoke});
+            const sessions=createAgentSessionsApi({safeInvoke});
+            const shared=createConnections({context:ctx,api:{agent:{sessions},llmConnections:api.llmConnections}});
+            const page=await shared.view();
+            assert.equal(page.choices.length,1);
+            assert.equal(page.choices[0].disabled,false);
+            assert.equal(page.ready,false);
+            assert.deepEqual(writes,[]);
+            await page.apply(0);
+            assert.deepEqual(writes,['connection','profile']);
+            assert.deepEqual(profile,{...initial,model:{mode:'connectionRef',connectionRef:'model-target-offline-case',modelId:'fixture-model'}});
+            assert.deepEqual(json(await shared.summary()),{profileConfigured:true,targetCount:1,selectableCount:1,
+                connectionStored:true,bindingResolved:true,directorReady:true,canSelect:true,nativeSettingsAvailable:true});
+            assert.deepEqual(generated,[]);
+            const send=await shared.begin(new w.AbortController().signal);
+            const messages=[{role:'user',content:'synthetic director only'}];
+            assert.equal(await send({messages,tokens:256,sample:{top_p:0.7}}),'A replayed reply.');
+            assert.deepEqual(generated,[{url:'/api/backends/chat-completions/generate',payload:{
+                type:'quiet',stream:false,n:1,messages,max_tokens:256,top_p:0.7,
+                chat_completion_source:'custom',model:'fixture-model',custom_api_format:'openai_responses',
+                custom_url:'https://replay.invalid/v1',secret_id:'fixture-ref',custom_openai_responses_websocket:true,
+            }}]);
+            manager.modelTargets=[];
+            await assert.rejects(send({messages,tokens:256}),/目标已不存在/);
+            assert.equal(generated.length,1);
+            assert.deepEqual(writes,['connection','profile']);
+            const {proxies}=getModule('scripts/openai.js').namespace;
+            proxies.push({name:'Fixture route',url:'https://proxy.invalid',password:'fake-password'});
+            manager.modelTargets=[{kind:target.kind,mode:'cc',id:'proxied',name:'Proxied',api:'deepseek',
+                model:'other-fixture',proxy:'Fixture route'}];
+            const proxied=await shared.view();
+            assert.doesNotMatch(JSON.stringify(proxied),/proxy.invalid|fake-password/);
+            await proxied.apply(0);
+            const runProxy=await shared.begin(new w.AbortController().signal);
+            await runProxy({messages,tokens:512,defaults:true});
+            assert.deepEqual(generated[1].payload,{type:'quiet',stream:false,n:1,messages,max_tokens:512,
+                chat_completion_source:'deepseek',model:'other-fixture',
+                reverse_proxy:'https://proxy.invalid',proxy_password:'fake-password'});
+            proxies.pop();
+            await assert.rejects(runProxy({messages,tokens:512}),/代理/);
+            assert.equal(generated.length,2);
+            assert.equal(ctx().characters[ctx().characterId].avatar,second.avatar);
+            assert.equal(read().oai_settings.preset_settings_openai,presets.items[0].name);
+        } finally {api.llmConnections=previous;}
         assert.deepEqual(errors,[]);
     } finally {
         app?.dispose();

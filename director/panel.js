@@ -6,7 +6,7 @@ const html = `
 <nav aria-label="导演功能">
   <button data-tab="talk">商量剧情</button>
   <button data-tab="run">编排与代写</button>
-  <button data-tab="setup">连接与预设</button>
+  <button data-tab="setup">导演设置</button>
 </nav>
 <div data-d="status" class="yd-status" role="status" aria-live="polite"></div>
 <main class="yd-page" data-page="talk">
@@ -19,7 +19,7 @@ const html = `
   <textarea id="yd-note" data-d="note" rows="3" placeholder="例：用六轮写完这段，最后才拿出信。直接帮我排好每轮候选。"></textarea>
   <div class="yd-row">
     <button data-d="clear" data-work class="yd-text">清空讨论</button>
-    <span class="yd-spacer"></span>
+    <button data-d="modelHint" type="button" data-work class="yd-grow yd-text yd-model-hint" data-tt-sensitive="true" aria-label="管理共用 API 连接">跟随助手</button>
     <button data-d="ask" class="yd-action" data-work>发给导演</button>
   </div>
 </main>
@@ -73,25 +73,12 @@ const html = `
   <div data-d="board" class="yd-board" hidden></div>
 </main>
 <main class="yd-page" data-page="setup" hidden>
-  <label>导演连接<select data-d="mode"></select></label>
-  <div data-d="custom" class="yd-stack">
-    <label>API 地址<input data-d="url" type="url" spellcheck="false" placeholder="https://example.com/v1"></label>
-    <div class="yd-field">
-      <label for="yd-key">API 密钥</label>
-      <div class="yd-row"><input id="yd-key" data-d="key" type="password" autocomplete="new-password" placeholder="无需密钥时留空">
-      <button data-d="forget" data-work hidden>忘记密钥</button></div>
-      <small data-d="keyInfo"></small>
-    </div>
-    <div class="yd-field">
-      <label data-d="modelLabel" for="yd-model-list">模型 ID</label>
-      <div class="yd-row">
-        <select id="yd-model-list" data-d="models" aria-label="可选模型"></select>
-        <button data-d="fetch" data-work>拉取模型</button>
-      </div>
-      <input id="yd-manual-model" data-d="model" aria-label="手动填写模型 ID" spellcheck="false" placeholder="也可以手动输入模型 ID">
-      <small data-d="count"></small>
-    </div>
+  <div class="yd-row yd-wrap">
+    <strong class="yd-grow">跟随砚台助手</strong>
+    <button data-d="manage" data-work>管理 API 连接</button>
   </div>
+  <small data-d="connectionInfo" data-tt-sensitive="true" role="status"></small>
+  <small>私聊、计划和预设仍由导演独立管理，不写入助手对话。角色回复使用主聊天连接。</small>
   <details class="yd-outline">
     <summary>导演预设 · <span data-d="ruleName">长线导演</span></summary>
     <div class="yd-stack">
@@ -135,14 +122,14 @@ const html = `
         <small data-d="worldReadInfo" role="status" aria-live="polite"></small>
       </div>
       <div class="yd-row yd-wrap"><button data-d="worldRefresh" data-work>刷新挂载列表</button></div>
-      <small>仅对当前聊天保存。选中的启用条目会作为参考资料发给导演模型（包括独立 API），不是按关键词激活的结果。超出上限会停止请求，不会静默截断。不修改酒馆原本的世界书与挂载状态。</small>
+      <small>仅对当前聊天保存。选中的启用条目会作为参考资料发给共用模型，不是按关键词激活的结果。超出上限会停止请求，不会静默截断。不修改酒馆原本的世界书与挂载状态。</small>
     </div>
   </details>
   <details data-d="historyDetails" class="yd-outline">
     <summary>柏宝书 · 剧情记忆 · <span data-d="historyState">未开启</span></summary>
     <div class="yd-stack">
       <label class="yd-check"><input type="checkbox" data-d="historyEnabled">为当前聊天读取早期摘要</label>
-      <small>最近几条读正文，更早的剧情读摘要。开启后，摘要会发给导演模型（包括独立 API）。设置按聊天自动保存。</small>
+      <small>最近几条读正文，更早的剧情读摘要。开启后，摘要会发给共用模型。设置按聊天自动保存。</small>
       <div data-d="historyOptions" class="yd-stack" hidden>
         <label>摘要字符上限<select data-d="historyLimit"></select></label>
         <div class="yd-row yd-wrap">
@@ -160,9 +147,10 @@ const html = `
   </div>
   <label class="yd-check"><input type="checkbox" data-d="defaults">使用接口默认采样参数</label>
   <div class="yd-row yd-wrap">
-    <button data-d="test" data-work>测试连接</button>
+    <button data-d="test" data-work>测试连接 · 1 次请求</button>
     <button data-d="save" class="yd-action" data-work>保存并去讨论</button>
   </div>
+  <small>测试只发送一句「请只回复 OK。」，不带聊天内容，可能产生费用。</small>
 </main>
 <footer data-d="footer" hidden>
   <div class="yd-grow"><div class="yd-row"><span data-d="step"></span><span data-d="elapsed"></span></div><progress data-d="meter" max="1" value="0"></progress></div>

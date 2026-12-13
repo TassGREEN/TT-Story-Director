@@ -85,7 +85,7 @@ export async function mount(services) {
     const ui={toast,copy,modal,go,onRun,hide,selectReport:name=>report=name,
         prefill:value=>assistant.prefill(value),saved:profile=>assistant.saved(profile)};
     assistant=createAssistant(services,ui);
-    const director=createDirectorDock({host,services,hide,reopen:()=>open('director'),onBusy:busy=>{
+    const director=createDirectorDock({host,services,hide,reopen:()=>open('director'),manage:()=>go('settings'),onBusy:busy=>{
         directorDot.classList.toggle('on',busy);
         buttons.get('director').title=busy?'故事导演正在运行 · 进入查看或暂停':'故事导演';
     }});
@@ -160,6 +160,7 @@ export async function mount(services) {
         if(page!=='director') await assistant.refresh();
     }
     return {open,hide,approve:modal.approve,onBridge,
+        get pending(){return assistant.pending || Boolean(root.querySelector('dialog[open]'));},
         onEvent:()=>view?.onEvent(),
         dispose(){modal.close();clearTimeout(toastTimer);director.dispose();assistant.dispose();host.remove();}};
 }

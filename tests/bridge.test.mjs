@@ -12,6 +12,8 @@ import { exchange } from '../bridge/transport.mjs';
 import { temporaryExtension,simulatedRequest,selfTest } from '../bridge/self-test.mjs';
 import { BRIDGE_TOOLS } from '../bridge/contract.js';
 import { createDiagnostics } from '../diagnostics.js';
+import { CATALOG, VERSION } from '../catalog.js';
+import { connectionFixture } from './connection-fixture.mjs';
 
 const fixture=t=>{
     const result=temporaryExtension();
@@ -73,6 +75,44 @@ test('v2 loopback: catalog previews enforce full mode, denial returns no data an
 
 const server=fileURLToPath(new URL('../bridge/server.mjs',import.meta.url));
 const pageRequest=f=>(url,init)=>url.endsWith('runtime.link.json')?Response.json(f.read()):simulatedRequest(url,init);
+
+test('无屏验收脚本只读：独立 MCP 进程遵守档位，不请求模型、不写配置、不输出名称',async t=>{
+    const f=fixture(t),shared=connectionFixture(),calls=[];
+    const verify=fileURLToPath(new URL('./tt-live.mjs',import.meta.url));
+    const app=createDiagnostics({...shared.options,getMode:()=>browser.mode,
+        connections:{summary:async()=>({...await shared.connections.summary(),nativeSettingsAvailable:true})},
+        restartReady:async()=>false,loadWorld:async()=>null,loadPower:async()=>null,
+        getTools:()=>CATALOG.map(()=>({ok:true})),approve:()=>assert.fail('unexpected review')});
+    const browser=createBridge({request:pageRequest(f),execute:async(name,args,meta)=>{
+        calls.push(name);
+        if(name==='tt_inspect') return {version:VERSION,enabled:true,marker:true,entry:true,issues:[],name:'private'};
+        return app.execute(name,args,meta);
+    }});
+    t.after(()=>{browser.stop();app.dispose();});
+    browser.start();
+    async function run(...args) {
+        calls.length=0;
+        const child=spawn(process.execPath,[verify,'--dir',f.dir,...args],{windowsHide:true});
+        let out='',err='';
+        child.stdout.on('data',chunk=>out+=chunk);
+        child.stderr.on('data',chunk=>err+=chunk);
+        const [code]=await once(child,'close');
+        assert.equal(code,0,err);
+        assert.doesNotMatch(out,/private|目标甲|reference-|model-A|fixture.invalid/);
+        assert.deepEqual(f.read(),{});
+        return JSON.parse(out);
+    }
+    assert.equal((await run()).mode,'read');
+    assert.deepEqual(calls,['tt_status','tt_inspect']);
+    browser.setMode('debug');
+    const report=await run('--require-shared');
+    assert.deepEqual(calls,['tt_status','tt_inspect','tt_workspace','tt_events']);
+    assert.equal(report.connection.directorReady,true);
+    assert.equal(report.restartReady,false);
+    assert.equal(report.registered,CATALOG.length);
+    assert.equal(shared.calls.length+shared.saves.length,0);
+    assert.equal(browser.mode,'debug');
+});
 
 test('real loopback: revoking permission invalidates an open dialog even after immediate regrant',async t=>{
     const f=fixture(t),entered=Promise.withResolvers(),review=Promise.withResolvers();

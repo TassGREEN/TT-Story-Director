@@ -1,6 +1,17 @@
 import { CATALOG, toolId } from './catalog.js';
 
 const ownIds=new Set(CATALOG.map(tool=>toolId(tool.name)));
+const writing=new WeakSet();
+// Tool and model changes both replace the same complete Session profile.
+export async function editProfile(api,edit) {
+    const sessions=api.agent.sessions;
+    if(writing.has(sessions)) throw Error('助手设置正在保存，请稍后再试。');
+    writing.add(sessions);
+    try {return await edit(sessions);}
+    finally {writing.delete(sessions);}
+}
+export const savingProfile=api=>writing.has(api?.agent?.sessions);
+
 export function allowed(profile) {
     return (profile?.tools?.allow??[]).filter(id=>ownIds.has(id) && !profile.tools.deny?.includes(id));
 }
@@ -17,7 +28,9 @@ export function updateProfile(profile,chosen,registered) {
     }};
 }
 export async function saveTools(api,baseline,chosen,registered) {
-    const sessions=api.agent.sessions;
+    return editProfile(api,sessions=>saveSelection(sessions,baseline,chosen,registered));
+}
+async function saveSelection(sessions,baseline,chosen,registered) {
     const {profile}=await sessions.profile.load();
     if (JSON.stringify(allowed(profile))!==JSON.stringify(baseline)) throw Error('助手工具选择已发生变化，请重新打开设置。');
     const next=updateProfile(profile,chosen,registered);
