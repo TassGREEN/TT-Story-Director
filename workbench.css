@@ -150,6 +150,11 @@ summary {cursor:pointer;}
 .panel,.plugin-list {padding:18px;border:1px solid var(--line);border-radius:14px;background:#1a202a;}
 .panel>.spread {flex-wrap:wrap;}
 .panel.spread {flex-wrap:wrap;}
+.update-bar {display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding-block:13px;}
+.update-bar .flag,.update-bar [role=status] {color:var(--aqua);}
+.update-bar [data-phase=error] {color:var(--red);}
+.update-bar :is([data-phase=available],[data-phase=pending]) {color:var(--gold);}
+.update-bar .actions {gap:7px;}
 .fold {min-width:0;scroll-margin-top:12px;}
 .fold>summary {display:flex;align-items:center;gap:11px;list-style:none;font-size:16px;min-height:30px;}
 .fold>summary::-webkit-details-marker {display:none;}
@@ -293,6 +298,8 @@ summary {cursor:pointer;}
     .fold>summary .flag {padding-inline:5px;}
     .settings-page .spread>button {flex-grow:1;}
     .settings-page .panel {padding:12px;}
+    .update-bar .actions {flex:1 1 100%;}
+    .update-bar .actions button {flex:auto;min-height:40px;}
     .memory-notes {padding:10px;}
     .bar {padding:0 5px;gap:0;height:53px;}
     nav button {font-size:13px;padding:4px 5px;gap:3px;}

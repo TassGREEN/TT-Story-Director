@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
 import { createDiagnostics } from '../diagnostics.js';
-import { registerTools, toolId } from '../catalog.js';
+import { registerTools, toolId, LEGACY_ID, VERSION } from '../catalog.js';
+import { createUpdater } from '../updater.js';
 import { settingsView } from '../settings.js';
 import { connectionFixture } from './connection-fixture.mjs';
 import { fixture as withMemory } from './memory-fixture.mjs';
@@ -214,6 +215,74 @@ test('写后复核发现宿主忽略选项或保存失败时明确报告不确�
     state.ignoreChange=true;
     await assert.rejects(display({layout:'document'}),fail('unknown'));
     assert.deepEqual(history,['font_scale','save','chat_display']);
+});
+
+test('设置首行可仅检查或一键更新；未提交的选择拦截拉取，切页保留更新回执而不抢刷新',async t=>{
+    fixture(t);
+    const f=connectionFixture(),calls=[],start=Promise.withResolvers(),done=Promise.withResolvers();
+    const id=LEGACY_ID,extensions={extensionTypes:{[id]:'global'},
+        findExtension:key=>id===key?{name:id,enabled:true}:null,
+        getExtensionManifest:()=>({display_name:'砚台 · TT 工作台',css:'director/style.css',version:VERSION})};
+    let node;
+    const updater=createUpdater({extensions,id,tt:{getRequestHeaders:()=>({})},admin:async()=>true,
+        ready:async()=>!node.pending(),flush:async()=>calls.push('flush'),reload:()=>calls.push('reload'),
+        request:async(url,options)=>{
+            assert.deepEqual(JSON.parse(options.body),{extensionName:id,global:true});
+            const op=url.split('/').at(-1);
+            calls.push(op);
+            if(op==='version') return Response.json({isUpToDate:false,currentBranchName:'main',
+                remoteUrl:'https://github.com/TassGREEN/TT-Story-Director',currentCommitHash:'1'.repeat(40)});
+            start.resolve();
+            await done.promise;
+            return Response.json({isUpToDate:false,shortCommitHash:'fa76543'});
+        }});
+    f.api.agent.tools={register:async()=>{}};
+    const services={api:f.api,connections:f.connections,updater,tools:registerTools(f.api,()=>{})};
+    const open=async()=>{
+        node=await settingsView(services,{});
+        document.body.append(node);
+        node.activate();
+        return node.querySelector('.update-bar');
+    };
+    const bar=await open(),buttons=bar.querySelectorAll('button');
+    assert.equal(node.firstElementChild,bar);
+    assert.match(bar.textContent,new RegExp(VERSION));
+    assert.deepEqual(calls,[]);
+    assert.equal(buttons[1].textContent,'一键更新');
+    await buttons[0].onclick();
+    assert.equal(buttons[1].textContent,'拉取更新');
+    assert.deepEqual(calls,['version']);
+    const box=node.querySelector('.tool-option input'),target=node.querySelector('.connection-panel select');
+    box.click();
+    await buttons[1].onclick();
+    assert.match(bar.textContent,/草稿/);
+    assert(box.checked);
+    box.click();
+    target.value='1';
+    target.dispatchEvent(new Event('change'));
+    await buttons[1].onclick();
+    assert.equal(target.value,'1');
+    assert.deepEqual(calls,['version','version','version']);
+    target.value='0';
+    target.dispatchEvent(new Event('change'));
+    assert(!node.pending());
+    const op=buttons[1].onclick();
+    await start.promise;
+    assert(buttons[0].disabled && buttons[1].disabled);
+    node.dispose();
+    node.remove();
+    const next=await open();
+    assert(next.querySelector('.primary').disabled);
+    done.resolve();
+    await op;
+    assert.equal(calls.at(-1),'update');
+    assert.match(next.textContent,/fa76543/);
+    assert(next.querySelector('[aria-label="检查更新"]').hidden);
+    await next.querySelector('[aria-label="刷新页面"]').onclick();
+    assert.deepEqual(calls.slice(3),['version','update','flush','reload']);
+    assert.deepEqual(f.saves,[]);
+    assert.deepEqual(f.calls,[]);
+    node.dispose();
 });
 
 test('模型目标经单次确认后只改模型，不丢未保存的工具勾选；刷新和失败都不泄露连接配置',async t=>{

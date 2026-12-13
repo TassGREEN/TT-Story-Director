@@ -5,6 +5,34 @@ import {connectionPanel} from './connection-panel.js';
 import {memoryPanel} from './memory-panel.js';
 import {div,el,row,spread,hint,flag,btn,text,empty,icon} from './elements.js';
 
+function updateBar(updater) {
+    const message=hint(''),badge=flag('v'+VERSION);
+    message.setAttribute('role','status');
+    const check=btn('检查更新',()=>run(false),{symbol:'refresh'});
+    const apply=btn('一键更新',()=>run(true),{cls:'primary'});
+    const bar=div('panel update-bar',spread(row(el('h3','','砚台'),badge),div('actions',check,apply)),
+        message,hint('一键更新会先检查，有新版才替换砚台目录并自动刷新酒馆。改过插件文件请先备份。'));
+    let detach;
+    const active=()=>Boolean(detach && bar.isConnected && document.visibilityState!=='hidden');
+    function run(install) {
+        if(!active() || updater.busy) return;
+        return updater.run(install,active);
+    }
+    function draw({phase,message:value}) {
+        check.disabled=apply.disabled=updater.busy;
+        check.hidden=Boolean(updater.installed);
+        const label=updater.installed?'刷新页面':phase==='available'?'拉取更新':'一键更新';
+        apply.textContent=apply.title=label;
+        apply.setAttribute('aria-label',label);
+        message.textContent=value;
+        message.dataset.phase=phase;
+        bar.setAttribute('aria-busy',String(updater.busy));
+    }
+    bar.activate=()=>{detach??=updater.subscribe(draw);};
+    bar.dispose=()=>{detach?.();detach=null;};
+    return bar;
+}
+
 function section(key,title,symbol,badge,content) {
     const summary=el('summary','',icon(symbol),el('strong','',title),badge,icon('down'));
     const node=el('details','panel fold',summary,content);
@@ -32,7 +60,9 @@ export async function settingsView(services,ui) {
     const toolsSection=section('tools','工作台工具','tools',count,tools);
     const bridge=div('stack'),status=flag('');
     const bridgeSection=section('bridge','Codex 调试桥','pulse',status,bridge);
-    const node=div('stack settings-page',apiSection,toolsSection,bridgeSection);
+    const updates=services.updater && document.body.dataset.ttIosPolicyNoThirdPartyExtensions!=='1'
+        ? updateBar(services.updater) : null;
+    const node=div('stack settings-page',updates,apiSection,toolsSection,bridgeSection);
     let key,active=false;
     function onBridge() {
         const {bridgeEnabled:enabled,bridgeMode:mode,rememberedMode,receiving,bridgeState={}}=services;
@@ -56,6 +86,7 @@ export async function settingsView(services,ui) {
     apiSection.addEventListener('toggle',syncDock);
     function activate(focus) {
         active=true;
+        updates?.activate();
         const target=focus==='api'?apiSection:focus==='bridge'?bridgeSection:['tools','memory'].includes(focus)?toolsSection:null;
         if(target) target.open=true;
         syncDock();
@@ -64,8 +95,9 @@ export async function settingsView(services,ui) {
         if(target) (focus==='memory' && tools.memory || target).scrollIntoView?.({block:'start'});
     }
     onBridge();
-    return Object.assign(node,{activate,onBridge,dispose(){
+    return Object.assign(node,{activate,onBridge,pending:()=>connection.pending() || tools.pending?.(),dispose(){
         active=false;
+        updates?.dispose();
         connection.release();
         tools.memory?.dispose();
     }});
@@ -148,6 +180,7 @@ async function toolPanel(services,ui,profile,count) {
     const panel=div('stack',hint(available.length+' / '+CATALOG.length+' 个工具可用。只读快捷选择不会更改跨会话和按楼排查授权。'),
         memory,...Array.from(groups,([title,items])=>div('stack',el('h4','',title),div('tool-grid',...items))),actions);
     panel.memory=memory;
+    panel.pending=()=>saving || !save.disabled;
     return panel;
 }
 

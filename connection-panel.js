@@ -121,6 +121,7 @@ export async function connectionPanel({connections,context},ui,profile) {
         };
         for(const event of events) bus?.on?.(event,refreshTargets);
     };
+    card.pending=()=>locked || Boolean(view && index()>=0 && index()!==view.selected);
     card.release=()=>{detach?.();detach=null;};
     await update(profile);
     return card;

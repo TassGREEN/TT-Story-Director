@@ -8,6 +8,7 @@ import { directorStatus } from './director-dock.js';
 import { allowed,savingProfile } from './profile.js';
 import { createSessionMemory } from './memory/index.js';
 import { createCorrections } from './correction/index.js';
+import { createUpdater } from './updater.js';
 
 const fail=message=>globalThis.toastr?.error?.(message,'砚台');
 function installEntries(show) {
@@ -99,8 +100,9 @@ function start(extensions,tt) {
             document.getElementById('file_form_input')?.files?.length ||
             document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea, #yd-story-director[data-unsaved=true], #yd-story-director [data-f=instruction][data-unsaved=true]'));
     }
+    const updater=createUpdater({extensions,tt,ready:restartReady});
     const services={
-        api,context,busy,tt,connections,sessionMemory,corrections,
+        api,context,busy,tt,connections,sessionMemory,corrections,updater,
         get bridgeState(){return bridgeState;},
         get bridgeEnabled(){return bridge.enabled;},
         get bridgeMode(){return bridge.mode;},
@@ -117,7 +119,8 @@ function start(extensions,tt) {
             await writeClipboardText(text);
         },
     };
-    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,sessionMemory,corrections,restartReady,host:tt,getMode:()=>bridge.mode,
+    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,sessionMemory,corrections,
+        restartReady:()=>updater.busy?false:restartReady(),host:tt,getMode:()=>bridge.mode,
         getRememberedMode:preferences.mode,getTools:()=>registered,
         approve:async item=>(await getPanel()).approve(item),
         onEvent:event=>panel?.onEvent(event),

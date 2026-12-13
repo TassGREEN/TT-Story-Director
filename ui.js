@@ -187,7 +187,7 @@ export async function mount(services) {
     return {open,hide,toast,approve:modal.approve,onBridge,
         get visible(){return !frame.hidden;},
         get pending(){return assistant.pending || Boolean(services.notesDraft || root.querySelector('dialog[open]') ||
-            (page==='settings' && !frame.hidden && (view?.querySelector('.tool-actions .primary:enabled') ||
+            (page==='settings' && !frame.hidden && (view?.pending?.() ||
                 document.activeElement?.closest?.('#rm_api_block'))));},
         onEvent:()=>view?.onEvent?.(),
         dispose(){generation++;view?.dispose?.();modal.close();clearTimeout(toastTimer);director.dispose();assistant.dispose();host.remove();}};

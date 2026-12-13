@@ -5,8 +5,8 @@ import { ID, LEGACY_ID } from './catalog.js';
 export class DiagnosticError extends Error {}
 
 const ownFolder = decodeURIComponent(new URL('.',import.meta.url).pathname.split('/').at(-2));
-const ownId='third-party/'+ownFolder;
-const isWorkbench=manifest=>manifest?.display_name==='砚台 · TT 工作台' &&
+export const ownId='third-party/'+ownFolder;
+export const isWorkbench=manifest=>manifest?.display_name==='砚台 · TT 工作台' &&
     [manifest.css].flat().includes('director/style.css');
 
 // Git upgrades retain the old install folder. If a new installation is also

@@ -11,6 +11,40 @@ const {createBrowserRuntime,captureBrowserErrors}=await import(pathToFileURL(res
 const {HOSTS}=await import(pathToFileURL(resolve(source,'tests/helpers/host-identity.mjs')));
 const json=(obj)=>JSON.parse(JSON.stringify(obj));
 
+// Keep TT's actual compatibility routes, scope mapping and lifecycle flush.
+// Only the two native Git commands and final page navigation are simulated.
+async function checkUpdates({w,load,path,tt,identity}) {
+    const {createUpdater}=(await load(path('updater.js'))).namespace;
+    const {VERSION,ID,LEGACY_ID}=(await load(path('catalog.js'))).namespace;
+    const global=identity===HOSTS.android;
+    const id=global?LEGACY_ID:ID;
+    const extensions={extensionTypes:{[id]:global?'global':'local'},
+        findExtension:key=>key===id?{name:key,enabled:true}:null,
+        getExtensionManifest:()=>({version:VERSION,display_name:'砚台 · TT 工作台',css:'director/style.css'})};
+    const core=w.__TAURI__.core,original=core.invoke,seen=[];
+    const {registerLifecycleFlushHandler}=(await load('tauri/main/services/lifecycle/lifecycle-flush-service.js')).namespace;
+    const off=registerLifecycleFlushHandler('test-update',()=>seen.push('flush'));
+    core.invoke=async(command,args,options)=>{
+        if(command==='get_extension_version' || command==='update_extension') {
+            seen.push([command,json(args)]);
+            return command==='get_extension_version'?{
+                current_branch_name:'main',current_commit_hash:'a'.repeat(40),is_up_to_date:false,
+                remote_url:'https://github.com/TassGREEN/TT-Workbench.git',
+            }:{short_commit_hash:'b123456',is_up_to_date:false};
+        }
+        return original(command,args,options);
+    };
+    try {
+        const updates=createUpdater({tt,extensions,id,ready:async()=>true,reload:()=>seen.push('reload')});
+        let info;
+        updates.subscribe(state=>{info=state;});
+        await updates.run(true,()=>true);
+        const args={extensionName:id,global};
+        assert.deepEqual(seen,[['get_extension_version',args],['update_extension',args],'flush','reload'],info.message);
+        assert.equal(updates.installed,'b123456');
+    } finally {off();core.invoke=original;}
+}
+
 // Exercise the actual native drawer, not a synthetic replacement. The Web
 // Host routes all changes to its own throwaway backend on both platforms.
 async function checkDrawer(w,load,path,ctx,getModule) {
@@ -266,6 +300,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         const ctx=()=>w.SillyTavern.getContext();
         const log=[],callbacks=new Map();
         const path=file=>fileURLToPath(new URL('../'+file,import.meta.url));
+        await checkUpdates({w,load,path,tt,identity});
         await checkDrawer(w,load,path,ctx,getModule);
         const {createDiagnostics}=(await load(path('diagnostics.js'))).namespace;
         const {registerTools}=(await load(path('catalog.js'))).namespace;
