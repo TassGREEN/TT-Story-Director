@@ -1,5 +1,5 @@
 // Reuse the native TT extension manager; no custom Git downloader or file writes.
-export const VERSION='1.5.0';
+export const VERSION='1.5.1';
 
 export function ownExtensionName(modulePath) {
     const match=/^\/scripts\/extensions\/third-party\/([^/]+)\/index\.js$/.exec(modulePath);
@@ -10,7 +10,66 @@ export function ownExtensionName(modulePath) {
     return 'third-party/'+folder;
 }
 
+// Only request public metadata from this project's actual upstream and selected ref.
+// Never forward TT request headers, API keys or cookies to the remote manifest.
+export function remoteManifestUrl(remoteUrl,ref) {
+    if (typeof remoteUrl!=='string' ||
+        !/^https:\/\/github\.com\/TassGREEN\/TT-Story-Director(?:\.git)?\/?$/i.test(remoteUrl) ||
+        typeof ref!=='string' || !ref || ref.length>255 ||
+        /[\x00-\x20\x7f\\?#]/.test(ref) ||
+        ref.split('/').some(p=>!p||p==='.'||p==='..')) return '';
+    return 'https://raw.githubusercontent.com/TassGREEN/TT-Story-Director/'+encodeURIComponent(ref)+'/manifest.json';
+}
+
+export function manifestVersion(data) {
+    const version=data?.version;
+    return typeof version==='string' && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(version) && version.length<=64
+        ? version : '';
+}
+
+export function versionDisplay({loaded,installed='',remote='',upToDate=null,downloaded=false}) {
+    if (downloaded || (installed && installed!==loaded))
+        return {state:'downloaded',text:(installed?'v'+installed+' · ':'')+'已安装 · 待刷新'};
+    if (upToDate===false)
+        return {state:'available',text:remote && remote!==loaded?'v'+remote+' 可更新':remote?'v'+remote+' 有新提交':'有更新 · 版本号未知'};
+    if (upToDate===true)
+        return {state:'current',text:installed?'已是最新':'本地提交已是最新'};
+    return {state:'idle',text:'未检查'};
+}
+
 export function createUpdater({modulePath,getHeaders,fetchImpl=(...args)=>globalThis.fetch(...args)}) {
+    // Optional metadata must never block the native update flow. Bound network
+    // time independently of the user's cancellable check.
+    async function readManifest(path,signal) {
+        signal?.throwIfAborted();
+        const timeout=new AbortController();
+        const cancel=()=>timeout.abort();
+        signal?.addEventListener('abort',cancel,{once:true});
+        if (signal?.aborted) cancel();
+        const timer=setTimeout(cancel,6000);
+        try {
+            const response=await fetchImpl(path,{method:'GET',cache:'no-store',credentials:'omit',signal:timeout.signal});
+            if (!response.ok) return '';
+            const data=await response.json();
+            return manifestVersion(data);
+        } catch {return '';}
+        finally {clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+    }
+
+    async function installedVersion(signal) {
+        const name=ownExtensionName(modulePath);
+        return readManifest('/scripts/extensions/'+name.split('/').map(encodeURIComponent).join('/')+'/manifest.json',signal);
+    }
+
+    async function remoteVersion(remoteUrl,ref,signal) {
+        const path=remoteManifestUrl(remoteUrl,ref);
+        if (!path) return '';
+        let version=await readManifest(path,signal);
+        signal?.throwIfAborted();
+        if (!version) version=await readManifest('/proxy/'+encodeURIComponent(path),signal);
+        signal?.throwIfAborted();
+        return version;
+    }
     async function request(path,init) {
         const response=await fetchImpl('/api/extensions/'+path,init);
         if (!response.ok) {
@@ -49,7 +108,12 @@ export function createUpdater({modulePath,getHeaders,fetchImpl=(...args)=>global
             if (!remoteUrl || !currentCommitHash)
                 throw Error('本插件缺少 Git 更新关联。手动复制或 ZIP 安装的版本请先通过 TT 仓库地址安装。');
             if (typeof isUpToDate!=='boolean') throw Error('TT 返回了未知的扩展版本格式。');
-            return {currentCommitHash,currentBranchName,remoteUrl,isUpToDate};
+            const [installed,remote]=await Promise.all([
+                installedVersion(signal),
+                isUpToDate?Promise.resolve(''):remoteVersion(remoteUrl,currentBranchName,signal),
+            ]);
+            signal?.throwIfAborted();
+            return {currentCommitHash,currentBranchName,remoteUrl,isUpToDate,installedVersion:installed,remoteVersion:remote};
         },
         async pull() {
             // No preliminary version check: TT fetches the configured branch itself.
@@ -58,7 +122,7 @@ export function createUpdater({modulePath,getHeaders,fetchImpl=(...args)=>global
             const isUpToDate=data?.isUpToDate??data?.is_up_to_date;
             const shortCommitHash=String(data?.shortCommitHash??data?.short_commit_hash??'');
             if (typeof isUpToDate!=='boolean') throw Error('TT 更新结果无法确认，请在扩展管理器核对后刷新。');
-            return {isUpToDate,shortCommitHash};
+            return {isUpToDate,shortCommitHash,installedVersion:await installedVersion()};
         },
     };
 }

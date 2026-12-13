@@ -10,6 +10,7 @@ import { presetEditor, renderSteps, showOffer, showSummary } from './views.js';
 import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 import { resolvePending, deleteRound } from './plan-actions.js';
 import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
+import { versionDisplay } from './updater.js';
 
 const ns = 'yanDirector:v1:';
 function load(key, initial) {
@@ -456,17 +457,33 @@ export function boot(host, buildParams, updater) {
         el.updateInfo.textContent=text;
         el.updateInfo.dataset.error=String(error);
     }
+    function showUpdateState(data={}) {
+        const display=versionDisplay({loaded:updater?.version,...data});
+        el.updateVersion.textContent=display.text;
+        el.updateVersion.dataset.state=display.state;
+    }
     el.checkUpdate.onclick=()=>work('正在检查插件更新',async signal=>{
         if (!updater) throw Error('此环境不支持插件内更新。');
-        updateInfo('正在读取 TT 的 Git 更新状态…');
+        showUpdateState();
+        el.updateVersion.textContent='检查中…';
+        updateInfo('正在检查远端提交与版本号…');
         try {
             const result=await updater.check(signal);
             signal.throwIfAborted();
-            const label=(result.isUpToDate?'远端与本地提交一致':'发现远端更新')+
-                ' · '+(result.currentBranchName||'未知分支')+' @ '+result.currentCommitHash.slice(0,7);
-            updateInfo(label+'\n来源：'+result.remoteUrl+(result.isUpToDate?'':'\n可点击「直接拉取更新」。'));
+            const installed=result.installedVersion,remote=result.remoteVersion;
+            updateNeedsReload=Boolean(installed && installed!==updater.version);
+            showUpdateState({installed,remote,upToDate:result.isUpToDate});
+            el.reloadUpdate.hidden=!updateNeedsReload;
+            const loaded='当前运行 v'+updater.version;
+            const local='本地：'+(installed?'v'+installed+' · ':'')+(result.currentBranchName||'未知分支')+' @ '+result.currentCommitHash.slice(0,7);
+            const label=updateNeedsReload?'已安装 v'+installed+'，请刷新页面生效'
+                :result.isUpToDate?'本地提交已是最新'+(installed?'，无需更新':'；未能读取本地版本号')
+                :remote?'发现更新：v'+updater.version+' → v'+remote:'发现远端新提交（暂无法读取版本号）';
+            updateInfo(label+'\n'+loaded+'\n'+local+(result.isUpToDate?'':'\n远端：'+(remote?'v'+remote:'版本号未知')+'；点击「直接拉取更新」。')+'\n来源：'+result.remoteUrl);
             return label;
         } catch(e) {
+            showUpdateState();
+            el.updateVersion.textContent=signal.aborted?'未检查':'检查失败';
             updateInfo(signal.aborted?'已取消检查。':e.message,!signal.aborted);
             throw e;
         }
@@ -475,17 +492,23 @@ export function boot(host, buildParams, updater) {
         if (!updater) throw Error('此环境不支持插件内更新。');
         if (host.busy()) throw Error('请先等待主聊天生成结束，再更新插件。');
         remember(true);
+        el.updateVersion.dataset.state='idle';
+        el.updateVersion.textContent='拉取中…';
         updateInfo('TT 正在拉取已配置的 Git 分支，请勿退出应用。');
         try {
             const result=await updater.pull();
+            const installed=result.installedVersion;
             const commit=result.shortCommitHash?' · '+result.shortCommitHash:'';
-            updateNeedsReload=!result.isUpToDate;
+            updateNeedsReload=!result.isUpToDate||Boolean(installed&&installed!==updater.version);
+            showUpdateState({installed,downloaded:updateNeedsReload,upToDate:result.isUpToDate});
             el.reloadUpdate.hidden=false;
-            const label=result.isUpToDate?'已是最新提交'+commit+'。如刚从其他入口更新过，也可刷新页面。'
-                :'已拉取新提交'+commit+'。请刷新页面加载新版；不会清除已保存的计划。';
-            updateInfo(label);
+            const label=updateNeedsReload?'已安装'+(installed?' v'+installed:'新提交（版本号未知）')+commit+'，请刷新页面生效'
+                :'本地提交已是最新'+commit+'，无需再次拉取。';
+            updateInfo(label+'\n当前运行 v'+updater.version+(updateNeedsReload?'；刷新后加载新版本。已保存的计划不会被清除。':''));
             return label;
         } catch(e) {
+            showUpdateState();
+            el.updateVersion.textContent='拉取失败';
             updateInfo(e.message+'\n请核对网络与安装来源。未自动重试。',true);
             throw e;
         }

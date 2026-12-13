@@ -85,9 +85,9 @@ const html = `
 </main>
 <main class="yd-page" data-page="setup" hidden>
   <details class="yd-outline">
-    <summary>插件更新 · <span data-d="loadedVersion"></span></summary>
+    <summary class="yd-update-title">插件更新 · <span data-d="loadedVersion"></span> <span data-d="updateVersion" class="yd-update-version" data-state="idle" aria-live="polite">未检查</span></summary>
     <div class="yd-stack">
-      <small data-d="updateInfo" class="yd-update-info" role="status" aria-live="polite">使用 TT 原生 Git 更新，无需先检查即可直接拉取。</small>
+      <small data-d="updateInfo" class="yd-update-info" role="status" aria-live="polite">当前显示的是已加载版本。检查更新可查看远端版本号。</small>
       <div class="yd-row yd-wrap">
         <button data-d="checkUpdate" data-work>检查更新</button>
         <button data-d="pullUpdate" data-work class="yd-action">直接拉取更新</button>

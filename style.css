@@ -125,3 +125,9 @@
 #yd-story-director .yd-world-list span {min-width:0;overflow-wrap:anywhere;}
 #yd-story-director .yd-world-list input {flex:none;}
 #yd-story-director :is([data-d=worldMountInfo],[data-d=worldMissing],[data-d=worldReadInfo]) {overflow-wrap:anywhere;}
+
+#yd-story-director .yd-update-title {line-height:1.65;}
+#yd-story-director .yd-update-version {display:inline-block;margin-left:5px;color:var(--yd-dim);font-size:.9em;font-weight:600;overflow-wrap:anywhere;}
+#yd-story-director .yd-update-version[data-state=available] {color:#77e5a2;font-weight:700;}
+#yd-story-director .yd-update-version[data-state=downloaded] {color:#77e5a2;font-weight:700;}
+#yd-story-director .yd-update-version[data-state=current] {color:var(--yd-muted);}
