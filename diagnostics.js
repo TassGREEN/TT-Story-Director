@@ -19,7 +19,8 @@ const sources = ['ui','agent','codex','tt','system'];
 const states = ['ok','error','start','cancelled'];
 const cancellation = () => new DiagnosticError('已取消操作。');
 
-export function createDiagnostics({api,extensions,context,busy,approve,onEvent,host,getMode=()=>'read',getRememberedMode=getMode}) {
+export function createDiagnostics({api,extensions,context,busy,approve,onEvent,host,getMode=()=>'read',getRememberedMode=getMode,
+    getTools,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
     const events = [], listeners = [];
     let disposed = false, reloadRequired = false, pending = null, saved = 0;
     const jobs=createJobs(record);
@@ -63,12 +64,13 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         const {source,signal,runId}=meta;
         const external=source==='codex';
         const write=tool.write && (tool.name!=='tt_native' || args.method===captureSetter);
-        const bound=['tt_chat_read','tt_chat_send','tt_test_generation'].includes(tool.name);
+        const bound=tool.workspace || ['tt_chat_read','tt_chat_send','tt_test_generation'].includes(tool.name);
+        const blocked=()=>blocksWrite() || (tool.workspace && (host?.isChatSaving || host?.canSubmitAgentGuidance?.('x')));
         const initial=revision;
         const fail=(code,message)=>{throw external?new BridgeFault(code):new DiagnosticError(message);};
         if (disposed || signal?.aborted) throw cancellation();
         if (pending) fail('busy','已有操作正在确认或执行。');
-        if (write && blocksWrite()) fail('busy','主聊天、导演或调试任务正在运行，请稍后再修改插件。');
+        if (write && blocked()) fail('busy','主聊天、导演或调试任务正在运行，请稍后再操作。');
         if (!approve || (external && typeof meta.beforeCommit!=='function')) fail('denied','无法请求确认，未执行操作。');
         const controller = pending = new AbortController();
         const cancel = ()=>controller.abort();
@@ -77,7 +79,7 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         function checkState() {
             if(disposed || controller.signal.aborted || signal?.aborted) fail('denied','确认已取消或超时，未执行操作。');
             if(external) checkBridgeTool(tool.name,args,getMode());
-            if((write && blocksWrite()) || (bound && initial!==revision))
+            if((write && blocked()) || (bound && initial!==revision))
                 fail('stale','确认期间目标或生成状态已变化，未执行操作。');
         }
         async function check() {
@@ -147,7 +149,7 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         if (disposed || signal?.aborted) throw cancellation();
         if (name==='tt_events') return {events:events.slice()};
         const confirm=(prompt,commit)=>review(tool,args,meta,prompt,commit);
-        const controls={api,host,extensions,context,jobs,review:confirm,
+        const controls={api,host,extensions,context,jobs,review:confirm,source,getTools,loadWorld,loadPower,
             signal:signal??new AbortController().signal,markReload:()=>{reloadRequired=true;},
             read:(op,params)=>execute(op,params,meta)};
         record(name,source,'start');
@@ -175,7 +177,12 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
                 case 'tt_chat_send': result=await sendChat(controls,args); break;
                 case 'tt_native': result=await nativeCall(controls,args); break;
                 case 'tt_run_script': result=await runScript(controls,args); break;
-                default: throw new DiagnosticError('工具未实现。');
+                default: {
+                    if(!tool.workspace) throw new DiagnosticError('工具未实现。');
+                    const {runWorkspace}=await import('./workspace/index.js');
+                    if(disposed || signal?.aborted) throw cancellation();
+                    result=await runWorkspace(controls,tool,args);
+                }
             }
             if (!tool.write && (disposed || signal?.aborted)) throw cancellation();
             if(!result?.accepted) record(name,source,'ok');

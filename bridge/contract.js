@@ -1,4 +1,4 @@
-import { CATALOG, checkedTool } from '../catalog.js';
+import { CATALOG, checkedTool, matches } from '../catalog.js';
 
 export const MODES=['read','debug','full'];
 export const LABELS={read:'只读',debug:'调试',full:'完整控制'};
@@ -13,6 +13,8 @@ export const errors={
     noChat:'请先打开一个角色单聊，暂不支持群聊或临时页面。',
     draft:'请先处理当前输入框中的草稿、附件或消息编辑，工作台不会替你清空。',
     unavailable:'当前 TT 接口、插件、设置项或数据不可用。请核对版本、插件 ID 和实际支持的字段。',
+    target:'没有唯一匹配的可用目标。请重新查询对应目录，使用完整名称或书架返回的 avatar。',
+    locked:'当前 TT 设置项不可用、已锁定或与原生控件不同步。请检查 tt_workspace 或原生设置。',
     invalid:'不支持此工具、脚本指令或参数。请核对工具说明。',
     unknown:'操作结果无法确认。请先在 TT 复核，勿自动重试。',
     failed:'工作台未能完成检查。请核对插件 ID 或在 TT 中查看工具状态。',
@@ -38,7 +40,7 @@ const tool=(name,title,description,mode,properties,required=[],write=false,confi
 // Keep discovery stable across mode changes. Actual authority belongs to the
 // receiving TT window, never to an MCP parameter, tool hint or disk ticket.
 export const BRIDGE_TOOLS=[
-    ...CATALOG.map(t=>({...t,mode:t.write?'debug':'read',confirm:t.write})),
+    ...CATALOG.map(t=>({...t,mode:t.mode??(t.write?'debug':'read'),confirm:t.confirm??t.write})),
     tool('tt_plugin_settings','查看可调配置','列出支持调试的插件字段、允许值和现有标量值。省略 id 查看全部；不返回密钥、文本或整份配置。',
         'debug',{id:ext}),
     tool('tt_set_plugin_setting','修改插件配置','按 tt_plugin_settings 返回的字段和类型改一个已有值。保存后建议重开 TT，不自动刷新或重试。',
@@ -60,15 +62,6 @@ export const BRIDGE_TOOLS=[
 const byName=new Map(BRIDGE_TOOLS.map(t=>[t.name,t]));
 const invalid=()=>{throw new BridgeFault('invalid');};
 const singleLine=/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u;
-function matches(schema,value) {
-    if(schema.anyOf) return schema.anyOf.some(s=>matches(s,value));
-    if(schema.enum) return schema.enum.includes(value);
-    if(schema.type==='boolean') return typeof value==='boolean';
-    if(schema.type==='integer') return Number.isSafeInteger(value)
-        && (schema.minimum===undefined || value>=schema.minimum)
-        && (schema.maximum===undefined || value<=schema.maximum);
-    return typeof value==='string' && value.trim().length>0 && value.length<=schema.maxLength;
-}
 
 export function parseScript(script) {
     const lines=script.trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -92,6 +85,8 @@ export function checkBridgeTool(name,args,mode) {
     if(!permits(mode,entry.mode)) throw new BridgeFault(entry.mode==='full'?'full':'debug');
     if(entry.mode==='read' || name==='tt_toggle_plugin') {
         checkedTool(name,args,entry.write);
+    } else if(entry.workspace) {
+        try {checkedTool(name,args,true);} catch {invalid();}
     } else {
         const {required,properties}=entry.inputSchema;
         if(!args || typeof args!=='object' || Array.isArray(args) ||

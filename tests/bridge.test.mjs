@@ -37,6 +37,40 @@ const post=(ticket,path,body,origin='https://tauri.localhost')=>fetch('http://12
 
 test('isolated loopback self-test does not require a desktop profile',selfTest);
 
+test('v2 loopback: catalog previews enforce full mode, denial returns no data and approval releases exactly one page',async t=>{
+    const f=fixture(t),reviews=[];
+    const ctx={characters:[{name:'Harbor',avatar:'a.png',description:'private'},{name:'Bay',avatar:'b.png'}]};
+    let mode='debug',accept=false;
+    const app=createDiagnostics({getMode:()=>mode,context:()=>ctx,busy:()=>false,
+        approve:prompt=>{reviews.push(prompt);return accept;}});
+    t.after(app.dispose);
+    const receive=async()=>{
+        const ticket=await getTicket(f);
+        assert.equal(ticket.v,2);
+        assert.doesNotMatch(JSON.stringify(ticket),/Harbor|private|query|limit|tt_characters/);
+        return consume(ticket,{...options(app.execute),mode});
+    };
+    const list=()=>exchange(f.dir,'tt_characters',{query:'Harbor',limit:1},{timeoutMs:5000});
+    const blocked=assert.rejects(list(),/完整控制/);
+    assert.equal(await receive(),false);
+    await blocked;
+    assert.deepEqual(reviews,[]);
+    mode='full';
+    const denied=assert.rejects(list(),e=>/拒绝/.test(e.message) && !/Harbor|private/.test(e.message));
+    assert.equal(await receive(),false);
+    await denied;
+    assert.equal(reviews[0].source,'codex');
+    assert.equal(reviews[0].write,false);
+    accept=true;
+    const allowed=list();
+    assert.equal(await receive(),true);
+    const result=await allowed;
+    assert.deepEqual(result,JSON.parse(reviews[1].preview));
+    assert.equal(result.items[0].avatar,'a.png');
+    assert.doesNotMatch(JSON.stringify(result),/Bay|private/);
+    assert.deepEqual(f.read(),{});
+});
+
 const server=fileURLToPath(new URL('../bridge/server.mjs',import.meta.url));
 const pageRequest=f=>(url,init)=>url.endsWith('runtime.link.json')?Response.json(f.read()):simulatedRequest(url,init);
 
@@ -204,6 +238,7 @@ test('the browser does not invoke arbitrary tools, writes, stale tickets or inva
     assert.equal(requests,0);
     await assert.rejects(consume(mock,opts),/不支持/);
     for(const job of [{name:'tt_status',proof:'wrong'},{name:'tt_status',args:{code:'not allowed'},proof:mock.proof},
+        {name:'tt_workspace',args:{},proof:mock.proof},{name:'tt_characters',args:{},proof:mock.proof},
         {name:'app.evaluate',proof:mock.proof}]) {
         await assert.rejects(consume(mock,{...opts,request:async()=>Response.json(job)}));
     }
@@ -276,7 +311,8 @@ test('stdio MCP negotiates both lifecycles, validates inputs, supports a round t
     const {tools}=(await read(2)).result;
     assert.deepEqual(tools.map(t=>t.name),BRIDGE_TOOLS.map(t=>t.name));
     assert.ok(tools.find(t=>t.name==='tt_status').annotations.readOnlyHint);
-    for(const name of ['tt_toggle_plugin','tt_set_plugin_setting','tt_chat_send','tt_test_generation','tt_native']) {
+    for(const name of ['tt_toggle_plugin','tt_set_plugin_setting','tt_chat_send','tt_test_generation','tt_native',
+        'tt_open_character','tt_select_preset','tt_set_worldbook','tt_set_display']) {
         const hints=tools.find(t=>t.name===name).annotations;
         assert.equal(hints.readOnlyHint,false);
         assert.equal(hints.idempotentHint,false);

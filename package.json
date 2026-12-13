@@ -1,13 +1,15 @@
 {
   "name": "tt-workbench",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "repository": "github:TassGREEN/TT-Workbench",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "test:director-ui": "node --test tests/*-ui.mjs"
+    "test:ui": "node --test tests/*-ui.mjs",
+    "test:director-ui": "npm run test:ui",
+    "test:host": "node --experimental-vm-modules --test --test-timeout=60000 --test-force-exit tests/tt-host.mjs"
   },
   "devDependencies": { "happy-dom": "20.11.6" }
 }

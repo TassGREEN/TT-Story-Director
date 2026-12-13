@@ -44,15 +44,17 @@ function composer(t) {
     return {input,file};
 }
 
-test('只读/调试/完整权限由本机窗口决定，不接受请求伪造；新增工具不开放给内置助手',async t=>{
+test('只读/调试/完整权限由本机窗口决定，不接受请求伪造；桥专属工具不开放给内置助手',async t=>{
     const {run,control,app}=make(t,'read');
-    for(const [mode,count] of [['read',7],['debug',12],['full',16]]) {
+    for(const [mode,count] of [['read',7],['debug',13],['full',25]]) {
         control.mode=mode;
         const state=await run('tt_status');
         assert.equal(state.bridgeMode,mode);
         assert.equal(state.availableTools.length,count);
         assert.equal(state.availableTools.includes('tt_toggle_plugin'),mode!=='read');
         assert.equal(state.availableTools.includes('tt_chat_send'),mode==='full');
+        assert.equal(state.availableTools.includes('tt_workspace'),mode!=='read');
+        assert.equal(state.availableTools.includes('tt_characters'),mode==='full');
     }
     control.mode='read';
     for(const tool of BRIDGE_TOOLS.filter(t=>t.mode!=='read')) {

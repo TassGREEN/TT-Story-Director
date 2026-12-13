@@ -1,7 +1,7 @@
 {
   "display_name": "砚台 · TT 工作台",
-  "description": "内置故事导演、应用内助手、会话分支、扩展管理、运行诊断和本机 Codex 调试桥。",
-  "version": "2.0.0",
+  "description": "内置故事导演、应用内助手、角色书架、预设与世界书工具、原生外观调整、扩展诊断和本机 Codex 调试桥。",
+  "version": "2.1.0",
   "author": "砚初",
   "loading_order": 218,
   "requires": [],

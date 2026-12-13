@@ -69,7 +69,7 @@ function start(extensions,tt) {
         },
     };
     const diagnostics=createDiagnostics({api,extensions,context,busy,host:tt,getMode:()=>bridge.mode,
-        getRememberedMode:preferences.mode,
+        getRememberedMode:preferences.mode,getTools:()=>registered,
         approve:async item=>(await getPanel()).approve(item),
         onEvent:event=>panel?.onEvent(event),
     });

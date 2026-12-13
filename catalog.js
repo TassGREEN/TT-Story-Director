@@ -1,6 +1,8 @@
+import { WORKSPACE_TOOLS, checkWorkspaceArgs } from './workspace/tools.js';
+
 // The panel and native Session share these tools. Bridge-only tools and
 // their permission levels are separate: see bridge/contract.js.
-export const VERSION='2.0.0';
+export const VERSION='2.1.0';
 // Stable even after an in-place update in an old TT-Story-Director folder.
 // Session profiles key their allow/deny lists by this exact identifier.
 export const ID='third-party/TT-Workbench';
@@ -19,22 +21,36 @@ export const CATALOG=[
     define('tt_requests','模型请求','只统计近期模型请求的成功、耗时、流式状态，不返回地址、模型名、参数或内容。'),
     define('tt_memory','记忆覆盖','统计当前单聊可见消息、柏宝书已有摘要与缺口、上次世界书激活数量，不返回角色名、正文或摘要内容。'),
     define('tt_toggle_plugin','更改插件开关','仅对第三方扩展提议启用或停用，须用户在工作台逐次确认。不自动重载。超时后核对状态，禁止自动重试。',{id:extension,enabled:{type:'boolean'}},['id','enabled'],true),
+    ...WORKSPACE_TOOLS,
 ];
-export function checkedTool(name,args={},allowWrite=false) {
-    const tool=CATALOG.find(t=>t.name===name && (!t.write || allowWrite));
+export function matches(schema,value) {
+    if(schema.anyOf) return schema.anyOf.some(s=>matches(s,value));
+    if(schema.enum) return schema.enum.includes(value);
+    if(schema.type==='boolean') return typeof value==='boolean';
+    if(schema.type==='integer') return Number.isSafeInteger(value)
+        && (schema.minimum===undefined || value>=schema.minimum)
+        && (schema.maximum===undefined || value<=schema.maximum);
+    return schema.type==='string' && typeof value==='string' && value.trim().length>0 && value.length<=schema.maxLength;
+}
+export function checkedTool(name,args={},allowControls=false) {
+    const tool=CATALOG.find(t=>t.name===name && (allowControls || (!t.write && !t.workspace)));
     if (!tool) throw Error('不支持此工具');
     if (!args || typeof args!=='object' || Array.isArray(args) ||
+        ![null,Object.prototype].includes(Object.getPrototypeOf(args)) ||
         Object.keys(args).some(key=>!Object.hasOwn(tool.inputSchema.properties,key)) ||
         tool.inputSchema.required.some(key=>!Object.hasOwn(args,key))) throw Error('工具参数不匹配');
     if (Object.hasOwn(args,'id') && (typeof args.id!=='string'|| !args.id.trim() || args.id.length>120 || /[\x00-\x1f]/.test(args.id)))
         throw Error('请选择有效的插件 ID');
     if (Object.hasOwn(args,'enabled') && typeof args.enabled!=='boolean') throw Error('开关必须是布尔值');
+    if (Object.entries(args).some(([key,value])=>!matches(tool.inputSchema.properties[key],value)))
+        throw Error('参数类型或取值范围不匹配。');
+    if(tool.workspace) checkWorkspaceArgs(name,args);
     return tool;
 }
 export const toolId=name=>'extension/'+ID+':'+name;
 export function registerTools(api,execute) {
     if (!api?.agent?.tools?.register) return Promise.resolve([]);
-    return Promise.all(CATALOG.map(async ({name,description,inputSchema,write})=>{
+    return Promise.all(CATALOG.map(async ({name,description,inputSchema,write,confirm})=>{
         try {
             await api.agent.tools.register({extensionId:ID,name,description,inputSchema,contexts:['session'],enabled:true},
                 async (args,context)=>{
@@ -42,7 +58,7 @@ export function registerTools(api,execute) {
                     context.signal.throwIfAborted();
                     return execute(name,args,{source:'agent',signal:context.signal,target:context.target,runId:context.runId});
                 });
-            return {id:toolId(name),name,write,ok:true};
+            return {id:toolId(name),name,write,confirm:confirm??write,ok:true};
         } catch {
             return {id:toolId(name),name,write,ok:false};
         }

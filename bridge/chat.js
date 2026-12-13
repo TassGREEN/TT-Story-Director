@@ -75,12 +75,12 @@ export async function readChat({context,review},{limit=1}) {
     });
 }
 
-function emptyComposer() {
+export function emptyComposer() {
     const input=globalThis.document?.getElementById('send_textarea');
     const file=globalThis.document?.getElementById('file_form_input');
     if(!input || !file?.files) throw new BridgeFault('unavailable');
     if(input.value!=='' || input.disabled || input.readOnly || file.files.length ||
-        document.querySelector('#curEditTextarea, .reasoning_edit_textarea')) throw new BridgeFault('draft');
+        document.querySelector('#curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea')) throw new BridgeFault('draft');
     return input;
 }
 

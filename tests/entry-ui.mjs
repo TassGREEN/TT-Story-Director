@@ -1,5 +1,5 @@
 // Load the real extension entry, including its lazy UI and built-in director.
-// Only the four TT modules are stubbed. No user profile, real TT, or provider.
+// Only the TT modules are stubbed. No user profile, real TT, or provider.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
@@ -17,6 +17,7 @@ const modules=new Map([
     ['/scripts/extensions.js','export const extensionNames=[];'],
     ['/scripts/openai.js','export function createGenerationParameters(){throw Error("unexpected generation");}'],
     ['/scripts/world-info.js','export const selected_world_info=[];'],
+    ['/scripts/power-user.js','export function applyGlobalTheme(){throw Error("unexpected theme change");}'],
 ]);
 const hooks=registerHooks({resolve(id,ctx,next) {
     if(!modules.has(id)) return next(id,ctx);
@@ -81,7 +82,7 @@ async function launch(t,initial={}) {
         return root?.querySelector('nav button') && root;
     });
     const go=name=>shadow.querySelector('nav button[aria-label="'+name+'"]').onclick();
-    return {status,go,shadow,requests,close,events};
+    return {status,go,shadow,requests,close,events,tools,ctx};
 }
 
 test('安装包入口：没有独立导演与原生助手模型，仍可从魔杖打开内置版并保留草稿',async t=>{
@@ -99,7 +100,7 @@ test('安装包入口：没有独立导演与原生助手模型，仍可从魔�
     assert.equal(panel.hidden,false);
     assert.deepEqual([...panel.querySelectorAll('[data-tab]')].map(b=>b.textContent),['商量剧情','编排与代写','连接与预设']);
     assert.deepEqual((await page.status()).director,{source:'builtin',loaded:true,embedded:true,busy:false});
-    assert.deepEqual(imported,new Set(modules.keys()));
+    assert.deepEqual(imported,new Set([...modules.keys()].filter(key=>key!=='/scripts/power-user.js')));
     panel.querySelector('[data-tab=talk]').click();
     const note=panel.querySelector('[data-d=note]');
     note.value='虚拟草稿';note.dispatchEvent(new Event('input',{bubbles:true}));
@@ -117,7 +118,7 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     const first=await launch(t,{[on]:'on',[mode]:'full'});
     await first.go('调试桥');
     assert.equal(localStorage.getItem(mode),'full');
-    assert.equal(first.shadow.querySelectorAll('.capability').length,16);
+    assert.equal(first.shadow.querySelectorAll('.capability').length,25);
     assert(first.requests.length && first.requests.every(name=>name==='runtime.link.json'));
     const saved={[on]:localStorage.getItem(on),[mode]:localStorage.getItem(mode)};
     await first.close();
@@ -156,4 +157,40 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     await open;
     assert.equal((await third.status()).bridgeMode,'off');
     assert.equal(localStorage.getItem(on),null);
+});
+
+test('助手通过正式入口收到相同的 17 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
+    const {tools,shadow,ctx,requests,status}=await launch(t);
+    ctx.characters[0].name='<img alt="book">海港';
+    ctx.characters[0].description='private full card';
+    const call=(name,cancel=new AbortController())=>tools.get(name)({},{
+        target:{kind:'session'},runId:'fixture-run',signal:cancel.signal,
+    });
+    assert.deepEqual((await call('tt_workspace')).session,{registered:17,failed:[]});
+    assert(imported.has('/scripts/power-user.js'));
+    shadow.querySelector('button[aria-label="收起工作台"]').click();
+    assert(shadow.querySelector('.frame').hidden);
+    const dialog=shadow.querySelector('dialog');
+    const result=assert.rejects(call('tt_characters'),/取消/);
+    await until(()=>dialog.open);
+    assert.match(dialog.textContent,/应用内助手/);
+    assert.match(dialog.textContent,/仅发送这一页/);
+    assert.doesNotMatch(dialog.textContent,/private full card/);
+    assert.equal(dialog.querySelector('img'),null);
+    assert.equal(JSON.parse(dialog.querySelector('pre').textContent).items[0].name,ctx.characters[0].name);
+    assert((await status()).bridgeBusy);
+    await assert.rejects(call('tt_characters'),/正在确认/);
+    dialog.querySelector('.danger').click();
+    assert(dialog.open);
+    dialog.querySelector('.actions button').click();
+    await result;
+    assert.equal(dialog.textContent,'');
+    const cancel=new AbortController();
+    const cancelled=assert.rejects(call('tt_characters',cancel),/取消/);
+    await until(()=>dialog.open);
+    cancel.abort();
+    await cancelled;
+    assert.equal(dialog.open,false);
+    assert.equal((await status()).bridgeBusy,false);
+    assert.deepEqual(requests,[]);
 });

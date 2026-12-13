@@ -160,6 +160,9 @@ summary {cursor:pointer;}
 .bridge-choice[aria-pressed=true]:disabled {opacity:.85;}
 .prompt .raw,.prompt .detail {unicode-bidi:plaintext;}
 .tool-option {cursor:pointer;align-items:flex-start;}
+.tool-option .row {flex-wrap:wrap;gap:6px;}
+.tool-option>div {min-width:0;}
+.panel h4 {margin:4px 0 0;color:var(--aqua);font-size:14px;}
 .tool-option:has(:checked) {background:#203331;}
 .tool-option:has(:disabled) {opacity:.54;cursor:not-allowed;}
 .tool-option strong {font-weight:600;}
@@ -194,7 +197,7 @@ summary {cursor:pointer;}
 .prompt {width:min(505px,calc(100vw - 26px));max-height:85dvh;overflow:auto;background:var(--bg);color:var(--fg);
     border:1px solid #414e60;border-radius:18px;box-shadow:0 20px 80px #0007;padding:19px 21px;margin:auto;}
 .prompt::backdrop {background:#040813a6;}
-.prompt h3 {font-size:18px;}
+.prompt h3 {font-size:18px;overflow-wrap:anywhere;unicode-bidi:plaintext;}
 .prompt .dialog-body {margin:16px 0 22px;overflow-wrap:anywhere;}
 .prompt .hint {font-size:13px;}
 .detail-value {text-align:right;min-width:0;overflow-wrap:anywhere;}

@@ -26,11 +26,11 @@ export async function settingsView(services,ui) {
         if (save.disabled) return;
         save.disabled=true;
         const ids=[...choices];
-        const write=ids.some(id=>registered.find(item=>item.id===id)?.write);
+        const review=ids.some(id=>registered.find(item=>item.id===id)?.confirm);
         const yes=await ui.modal.ask({
             title:'更新共享的助手配置？',yes:'确认保存',
             body:div('stack',hint('所有原生助手会话将共用所选的 '+ids.length+' 个砚台工具。保留原有的模型、指令和其他工具。'),
-                write?hint('工作台的插件开关仍须逐次确认。'):null,
+                review?hint('查看含名称的目录、切换角色和更改设置仍须在本机逐次确认。'):null,
                 hint('这里的确认仅针对工作台工具，不会改变原生助手的脚本执行、界面操作等其他权限。'))});
         try {
             if(!yes) return;
@@ -50,20 +50,26 @@ export async function settingsView(services,ui) {
         for(const item of available) if(!item.write) choices.add(item.id);
         update();
     });
-    const tools=CATALOG.map(t=>{
+    const groups=new Map();
+    for(const t of CATALOG) {
         const id=toolId(t.name);
         const check=el('input');
         check.type='checkbox';
         check.disabled=!available.some(o=>o.id===id) && !choices.has(id);
         check.onchange=()=>{if(check.checked)choices.add(id);else choices.delete(id);update();};
         checks.push([check,id]);
-        return el('label','tool-option',check,div('',row(el('strong','',t.title),
-            check.disabled?flag('未注册','red'):t.write?flag('逐次确认','gold'):null),hint(t.description)));
-    });
+        const group=t.section??'诊断与插件';
+        if(!groups.has(group)) groups.set(group,[]);
+        groups.get(group).push(el('label','tool-option',check,div('',row(el('strong','',t.title),
+            check.disabled?flag('未注册','red'):t.write?flag('逐次确认','gold'):t.confirm?flag('预览确认','gold'):null),
+            hint(t.description))));
+    }
     update();
     return div('stack',header,help,div('panel stack',
         spread(el('h3','','工作台工具'),flag(available.length+' / '+CATALOG.length+' 可用')),
-        div('tool-grid',...tools),spread(read,save)));
+        hint('在助手里直接说需求，例如“看看我收藏了哪些角色”或“把字号调到 110%，减少动画”。只读工具不改设置，目录名称仍需预览确认。'),
+        ...Array.from(groups,([title,items])=>div('stack',el('h4','',title),div('tool-grid',...items))),
+        spread(read,save)));
 }
 export function bridgeView(services,ui) {
     const enabled=services.bridgeEnabled;
@@ -72,12 +78,12 @@ export function bridgeView(services,ui) {
     const {status,message}=services.bridgeState;
     const details={
         read:'查看插件、事件、异常分类、请求耗时与摘要数量，不看正文。',
-        debug:'另可查授权字段、启停插件、改配置、看日志片段和测试模型。',
-        full:'再允许读写当前单聊、请求回复、执行诊断脚本及指定 TT 接口。',
+        debug:'另可查资源数量和显示开关、调插件、看日志片段及测试模型。',
+        full:'还可查目录、切角色和预设、挂载世界书、调外观，或读写单聊、运行诊断脚本和指定接口。',
     };
     const explain=next=>div('stack',hint(details.read),
         permits(next,'debug')?hint(details.debug):null,next==='full'?hint(details.full):null,
-        next!=='read'?hint('写入、查看正文或日志片段、请求模型等操作仍需逐次确认。模型请求可能产生费用。'):null,
+        next!=='read'?hint('查看具体名称、正文或日志片段，修改设置或请求模型等仍需逐次确认。模型请求可能产生费用。'):null,
         hint('本机会记住开关和权限档位，重开 TT 后自动沿用。'));
     const problem=(e,message)=>ui.toast(e?.name==='PreferenceError'?e.message:message,true);
     const change=btn(enabled?'关闭调试桥':'开启本机调试桥',async()=>{

@@ -1,0 +1,228 @@
+// Exercise the actual catalogue -> review -> host control path. No real TT
+// profile, persisted settings, third-party extension or provider is involved.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Window } from 'happy-dom';
+import { createDiagnostics } from '../diagnostics.js';
+import { registerTools, toolId } from '../catalog.js';
+import { settingsView } from '../settings.js';
+
+const fail=code=>error=>error.code===code;
+function fixture(t) {
+    const win=new Window({url:'https://tauri.localhost/'});
+    const doc=win.document;
+    const history=[],seen=[];
+    const state={approve:()=>true,save:async()=>true,bound:false,ignoreChange:false};
+    const settings={font_scale:1,chat_width:45,chat_display:0,reduced_motion:false,fast_ui_mode:false,noShadows:false,
+        theme:'A',theme_fallback:'A',custom_css:'secret',unrelated:true};
+    const ctx={powerUserSettings:settings,characters:[],chatMetadata:{world_info:'B, C'}};
+    const world={world_names:['A','B, C','a'],selected_world_info:['A','a'],world_info:{globalSelect:['A','a']}};
+    const host={saveSettings:()=>{history.push('save');return state.save();}};
+    const power={applyGlobalTheme:name=>{
+        history.push('theme:'+name);
+        settings.theme_fallback=name;
+        if(!state.bound) {
+            settings.theme=name;
+            el('themes').value=name;
+        }
+    }};
+    doc.body.innerHTML='<select id="themes"><option>A</option><option>B</option></select>'+
+        '<select id="world_info" multiple><option value="0" selected>A</option><option value="1">B, C</option><option value="2" selected>a</option></select>'+
+        '<select id="chat_display"><option value="0">Flat</option><option value="1">Bubbles</option><option value="2">Document</option></select>'+
+        '<input id="font_scale" type="range" min="0.5" max="1.5" step="0.01" value="1">'+
+        '<input id="chat_width_slider" type="range" min="25" max="100" step="1" value="45">'+
+        '<input id="fast_ui_mode" type="checkbox"><input id="reduced_motion" type="checkbox"><input id="noShadowsmode" type="checkbox">';
+    const el=id=>doc.getElementById(id);
+    let pending=false;
+    el('world_info').addEventListener('change',()=>{
+        history.push('world');
+        if(state.ignoreChange) return;
+        pending=true;
+        world.selected_world_info=Array.from(el('world_info').options).filter(opt=>opt.selected).map(opt=>world.world_names[Number(opt.value)]);
+    });
+    world.flushPendingWorldInfoSettings=()=>{
+        if(!pending) return false;
+        pending=false;
+        world.world_info.globalSelect=world.selected_world_info;
+        return true;
+    };
+    for(const [id,key,event] of [['chat_display','chat_display','change'],['noShadowsmode','noShadows','change'],
+        ['reduced_motion','reduced_motion','input'],['fast_ui_mode','fast_ui_mode','change']]) {
+        el(id).addEventListener(event,()=>{
+            history.push(id);
+            if(!state.ignoreChange) settings[key]=id==='chat_display'?Number(el(id).value):el(id).checked;
+        });
+    }
+    const jQuery=node=>({
+        val(next){
+            if(arguments.length===0) {
+                const selected=Array.from(node.options).filter(o=>o.selected && !o.disabled).map(o=>o.value);
+                return state.badMultiSelect && selected.includes('1')?[]:selected;
+            }
+            node.value=String(next);
+            return this;
+        },
+        trigger(event,options){
+            history.push(node.id);
+            if(event==='input' && options?.forced && !state.ignoreChange)
+                settings[node.id==='font_scale'?'font_scale':'chat_width']=Number(node.value);
+        },
+    });
+    for(const [key,value] of Object.entries({document:doc,Event:win.Event,jQuery})) {
+        const old=Object.getOwnPropertyDescriptor(globalThis,key);
+        Object.defineProperty(globalThis,key,{value,configurable:true});
+        t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+    }
+    const app=createDiagnostics({context:()=>ctx,host,busy:()=>false,getMode:()=>'full',loadWorld:async()=>world,
+        loadPower:async()=>power,approve:p=>{seen.push(p);return state.approve(p);}});
+    const run=(name,args={})=>app.execute(name,args,{source:'codex',beforeCommit:async()=>{}});
+    const display=args=>app.execute('tt_set_display',args,{source:'agent',target:{kind:'session'}});
+    t.after(async()=>{app.dispose();await win.happyDOM.close();});
+    return {state,app,settings,ctx,el,world,history,seen,run,display};
+}
+
+test('书名含逗号、仅大小写不同仍可精确挂载；保留其他全局选择、聊天关联和所有条目',async t=>{
+    const {ctx,world,history,seen,run}=fixture(t);
+    const set=enabled=>run('tt_set_worldbook',{name:'B, C',enabled});
+    assert.equal((await run('tt_workspace')).capabilities.setWorldbook,true);
+    assert.equal((await set(true)).changed,true);
+    assert.equal(seen.at(-1).write,true);
+    assert.deepEqual(world.world_info.globalSelect,['A','B, C','a']);
+    assert.equal((await set(true)).changed,false);
+    assert.equal((await set(false)).changed,true);
+    assert.deepEqual(world.world_info.globalSelect,['A','a']);
+    assert.equal(ctx.chatMetadata.world_info,'B, C');
+    assert.deepEqual(history,['world','save','world','save']);
+    assert.deepEqual((await run('tt_worldbooks',{query:'B, C'})).items[0].sources,['chat']);
+});
+
+test('世界书确认期间发生外部修改、控件与宿主不同步、选项改名时停止，不抹掉用户选择',async t=>{
+    const {state,el,world,history,run}=fixture(t);
+    const apply=()=>run('tt_set_worldbook',{name:'B, C',enabled:true});
+    state.approve=()=>{
+        world.selected_world_info=['A'];
+        el('world_info').options[2].selected=false;
+        return true;
+    };
+    await assert.rejects(apply(),fail('stale'));
+    assert.deepEqual(world.selected_world_info,['A']);
+    el('world_info').options[0].selected=false;
+    await assert.rejects(apply(),fail('locked'));
+    el('world_info').options[0].selected=true;
+    el('world_info').options[1].textContent='renamed';
+    await assert.rejects(apply(),fail('locked'));
+    assert.equal((await run('tt_workspace')).capabilities.setWorldbook,false);
+    assert.deepEqual(history,[]);
+});
+
+test('宿主没有接收世界书更改时不能声称已保存，不自动重试',async t=>{
+    const {state,history,run}=fixture(t);
+    state.ignoreChange=true;
+    await assert.rejects(run('tt_set_worldbook',{name:'A',enabled:false}),fail('unknown'));
+    assert.deepEqual(history,['world']);
+});
+
+test('原生读取器漏掉已选项时，在触发世界书事件前恢复该选项，避免清空其他挂载',async t=>{
+    const {state,el,world,history,run}=fixture(t);
+    state.badMultiSelect=true;
+    const request=()=>run('tt_set_worldbook',{name:'B, C',enabled:true});
+    await assert.rejects(request(),fail('locked'));
+    const options=el('world_info').options;
+    assert.deepEqual(Array.from(options,o=>o.selected),[true,false,true]);
+    assert.deepEqual(world.world_info.globalSelect,['A','a']);
+    options[0].disabled=true;
+    await assert.rejects(request(),fail('locked'));
+    assert.deepEqual(history,[]);
+});
+
+test('按原生控件语义一次调整排版和三种减负选项，精确显示前后值并能按 previous 还原',async t=>{
+    const {display,settings,seen,history,run}=fixture(t);
+    const before=structuredClone(settings);
+    const values={layout:'document',fontPercent:113,widthPercent:71,reducedMotion:true,noBlur:true,noShadows:true};
+    const overview=await run('tt_workspace');
+    assert.deepEqual(overview.adjustable.sort(),Object.keys(values).sort());
+    const applied=await display(values);
+    assert.equal(applied.changed,true);
+    assert.equal(seen.length,1);
+    assert.match(seen[0].detail,/100% → 113%/);
+    assert.match(seen[0].detail,/背景模糊：开 → 关/);
+    assert.doesNotMatch(JSON.stringify(seen),/secret/);
+    assert.equal(settings.font_scale,1.13);
+    assert.equal(settings.chat_width,71);
+    assert.equal(settings.chat_display,2);
+    assert.equal(settings.fast_ui_mode,true);
+    assert.equal(settings.reduced_motion,true);
+    assert.equal(settings.noShadows,true);
+    assert.equal(history.filter(x=>x==='save').length,1);
+    assert.equal((await display(values)).changed,false);
+    assert.equal(history.filter(x=>x==='save').length,1);
+    assert.equal((await display(applied.previous)).changed,true);
+    assert.deepEqual(settings,before);
+    assert.equal(history.filter(x=>x==='save').length,2);
+});
+
+test('原生宽度锁定、禁用、权限拒绝和确认期间变更均不会先应用部分设置',async t=>{
+    const {el,state,history,display,settings,run}=fixture(t);
+    el('chat_width_slider').disabled=true;
+    assert(!(await run('tt_workspace')).adjustable.includes('widthPercent'));
+    await assert.rejects(display({noBlur:true,widthPercent:90}),fail('locked'));
+    assert.equal(settings.fast_ui_mode,false);
+    state.approve=()=>false;
+    await assert.rejects(display({layout:'bubbles'}),/取消/);
+    state.approve=()=>{el('noShadowsmode').disabled=true;return true;};
+    await assert.rejects(display({fontPercent:120,noShadows:true}),fail('stale'));
+    state.approve=()=>{settings.font_scale=1.1;return true;};
+    await assert.rejects(display({reducedMotion:true}),fail('stale'));
+    assert.deepEqual(history,[]);
+});
+
+test('弹窗期间滑杆范围或样式选项改变时整组取消，不先打开其他开关',async t=>{
+    const {el,state,history,display,settings}=fixture(t);
+    state.approve=()=>{el('chat_width_slider').max='65';return true;};
+    await assert.rejects(display({noBlur:true,widthPercent:74}),fail('stale'));
+    state.approve=()=>{el('chat_display').options[1].disabled=true;return true;};
+    await assert.rejects(display({noBlur:true,layout:'bubbles'}),fail('stale'));
+    el('font_scale').step='0.1';
+    await assert.rejects(display({noBlur:true,fontPercent:113}),fail('locked'));
+    assert.deepEqual(history,[]);
+    assert.equal(settings.fast_ui_mode,false);
+});
+
+test('主题区分全局默认与当前绑定；不覆盖角色主题，也不把未显示说成已经显示',async t=>{
+    const {state,history,display,run,settings,seen}=fixture(t);
+    state.bound=true;
+    assert.deepEqual((await run('tt_themes',{filter:'current'})).items,[{name:'A',current:true,fallback:true}]);
+    await assert.rejects(display({theme:'missing'}),fail('target'));
+    assert.deepEqual(await display({theme:'B'}),{changed:true,theme:'B',effective:false});
+    assert.equal(settings.theme,'A');
+    assert.equal(settings.theme_fallback,'B');
+    const fallback=await run('tt_themes',{filter:'fallback'});
+    assert.deepEqual(fallback.items,[{name:'B',current:false,fallback:true}]);
+    assert.deepEqual(fallback,JSON.parse(seen.at(-1).preview));
+    assert.deepEqual(history,['theme:B','save']);
+});
+
+test('写后复核发现宿主忽略选项或保存失败时明确报告不确定，不继续覆盖设置',async t=>{
+    const {state,history,display,settings}=fixture(t);
+    state.save=async()=>false;
+    await assert.rejects(display({fontPercent:122}),fail('unknown'));
+    assert.equal(settings.font_scale,1.22);
+    state.ignoreChange=true;
+    await assert.rejects(display({layout:'document'}),fail('unknown'));
+    assert.deepEqual(history,['font_scale','save','chat_display']);
+});
+
+test('助手选择沿用原有授权，目录读取标记单独确认；只读快捷选择不选切换或写入工具',async t=>{
+    const {app}=fixture(t);
+    const profile={tools:{allow:[toolId('tt_status')],deny:[]}};
+    const api={agent:{sessions:{profile:{load:async()=>({profile})}},tools:{register:async()=>{}}}};
+    const node=await settingsView({api,tools:registerTools(api,app.execute)},{});
+    assert.equal(node.querySelectorAll('input:checked').length,1);
+    assert.match(node.textContent,/角色、预设与世界书/);
+    assert.match(node.textContent,/外观、排版与性能/);
+    node.querySelector('button[aria-label="选用只读工具"]').click();
+    const enabled=Array.from(node.querySelectorAll('label')).filter(label=>label.querySelector('input').checked);
+    assert(enabled.some(label=>label.textContent.includes('角色书架') && label.textContent.includes('预览确认')));
+    assert(!enabled.some(label=>label.textContent.includes('逐次确认')));
+    assert.deepEqual(profile.tools.allow,[toolId('tt_status')]);
+});
