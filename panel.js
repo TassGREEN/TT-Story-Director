@@ -149,6 +149,22 @@ const html = `
       <small>仅对当前聊天保存。选中的启用条目会作为参考资料发给导演模型（包括独立 API），不是按关键词激活的结果。超出上限会停止请求，不会静默截断。不修改酒馆原本的世界书与挂载状态。</small>
     </div>
   </details>
+  <details data-d="historyDetails" class="yd-outline">
+    <summary>柏宝书 · 剧情记忆 · <span data-d="historyState">未开启</span></summary>
+    <div class="yd-stack">
+      <label class="yd-check"><input type="checkbox" data-d="historyEnabled">为当前聊天读取早期摘要</label>
+      <small>最近几条读正文，更早的剧情读摘要。开启后，摘要会发给导演模型（包括独立 API）。设置按聊天自动保存。</small>
+      <div data-d="historyOptions" class="yd-stack" hidden>
+        <label>摘要字符上限<select data-d="historyLimit"></select></label>
+        <div class="yd-row yd-wrap">
+          <button data-d="historyInspect" data-work>检查读取量</button>
+          <small>仅在本机检查，不请求模型。</small>
+        </div>
+        <small data-d="historyReadInfo" role="status" aria-live="polite"></small>
+        <small>缺少摘要时只读已有部分。超限或读取失败时停止请求。</small>
+      </div>
+    </div>
+  </details>
   <div class="yd-grid">
     <label>读取最近几条<input type="number" data-d="depth" min="1" max="12" value="6"></label>
     <label>输出上限（tokens）<input type="number" data-d="tokens" min="256" max="32768" value="4096"></label>

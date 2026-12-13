@@ -51,7 +51,11 @@
 #yd-story-director textarea { resize:vertical; min-height:65px; max-height:38dvh; field-sizing:fixed; }
 #yd-story-director :is(input,select,textarea,button):focus-visible { outline:2px solid var(--yd-accent); outline-offset:1px; }
 #yd-story-director label.yd-check { flex-direction:row; gap:8px; align-items:center; cursor:pointer; }
-#yd-story-director input[type=checkbox] { width:17px; min-height:17px; accent-color:var(--yd-accent); }
+#yd-story-director input[type=checkbox] {
+    width:18px; height:18px; min-height:18px; padding:0; border-radius:4px; border-color:#858ea1;
+    --SmartThemeCheckboxTickColor:#251d11; accent-color:var(--yd-accent); filter:none;
+}
+#yd-story-director input[type=checkbox]:checked { background:var(--yd-accent); border-color:var(--yd-accent); }
 #yd-story-director .yd-grid { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 #yd-story-director .yd-wrap { flex-wrap:wrap; }
 #yd-story-director .yd-grow,#yd-story-director .yd-spacer { flex:1; }

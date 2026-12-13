@@ -10,6 +10,7 @@ import { presetEditor, renderSteps, showOffer } from './views.js';
 import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 import { resolvePending, deleteRound } from './plan-actions.js';
 import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
+import { HISTORY_LIMITS, normalizeHistorySettings, historySummary, readBaiBai } from './baibai.js';
 import { versionDisplay } from './updater.js';
 
 const ns = 'yanDirector:v1:';
@@ -74,6 +75,9 @@ export function boot(host, buildParams, updater) {
     let plan=null, resetUntil=0, offer=null, agreedRounds=null;
     let updateNeedsReload=false;
     let worldSettings=normalizeWorldSettings();
+    let historySettings=normalizeHistorySettings();
+    fill(el.historyLimit,HISTORY_LIMITS.map(n=>[String(n),n.toLocaleString('zh-CN')+' 字符'+
+        (n===historySettings.limit?'（默认）':'')]),String(historySettings.limit));
     const spec=()=>brief(settings(false),agreedRounds);
     const fields=['note','actor','direction','requirements','rounds','draft'];
     const editor=presetEditor(el,load('rules',{}),save,info);
@@ -90,7 +94,7 @@ export function boot(host, buildParams, updater) {
     }
     function remember(strict=false) {
         if (!room) return;
-        save(room,{messages:messages.slice(-80), anchor,plan,agreedRounds,offer,worldSettings,
+        save(room,{messages:messages.slice(-80), anchor,plan,agreedRounds,offer,worldSettings,historySettings,
             ...Object.fromEntries(fields.map(name=>[name,el[name].value]))},strict);
     }
     function refreshPlan() {
@@ -225,6 +229,8 @@ export function boot(host, buildParams, updater) {
         agreedRounds=data.agreedRounds??plan?.steps.length??null;
         offer=data.offer??null;
         worldSettings=normalizeWorldSettings(data.worldSettings);
+        historySettings=normalizeHistorySettings(data.historySettings);
+        renderHistorySettings();
         renderWorldSettings();
         el.worldReadInfo.textContent='';
         resetUntil=0;
@@ -306,7 +312,7 @@ export function boot(host, buildParams, updater) {
         return {key:room,actor:el.actor.value.trim() || ctx().name1 || '梅洛',
             direction:el.direction.value.trim(),requirements:el.requirements.value.trim(),rules:editor.current(),
             depth:validate?number(el.depth,1,12,'上下文条数'):Number(el.depth.value),
-            worldSettings:normalizeWorldSettings(worldSettings)};
+            worldSettings:normalizeWorldSettings(worldSettings),historySettings:normalizeHistorySettings(historySettings)};
     }
     function makeWriter(config, opts) {
         return async (kind,rows,signal,discussion=[],stage)=>{
@@ -319,7 +325,8 @@ export function boot(host, buildParams, updater) {
             signal.throwIfAborted();
             if (opts.key!==chatKey(ctx())) throw Error('聊天已切换，本次未发送给导演。');
             if (opts.worldSettings?.mode!=='off') el.worldReadInfo.textContent=loreSummary(lore);
-            const prompt=makeMessages(kind,opts,rows,discussion,template,stage,lore.books);
+            const memory=readHistory(opts,rows,signal);
+            const prompt=makeMessages(kind,opts,rows,discussion,template,stage,lore.books,memory);
             if (job) job.calls++;
             const raw=await complete(context,config,prompt,template.sample,signal,buildParams);
             signal.throwIfAborted();
@@ -327,6 +334,38 @@ export function boot(host, buildParams, updater) {
             return parseOutput(kind,raw);
         };
     }
+
+    function renderHistorySettings() {
+        el.historyEnabled.checked=historySettings.enabled;
+        el.historyLimit.value=String(historySettings.limit);
+        el.historyOptions.hidden=!historySettings.enabled;
+        el.historyState.textContent=historySettings.enabled?'已开启':'未开启';
+        el.historyReadInfo.textContent='';
+    }
+    function readHistory(opts,rows,signal) {
+        if (!opts.historySettings.enabled) return null;
+        signal.throwIfAborted();
+        const context=ctx();
+        if (opts.key!==chatKey(context)) throw Error('聊天已切换，本次未读取摘要。');
+        try {
+            const result=readBaiBai(host.baibai,opts.historySettings,context,rows);
+            signal.throwIfAborted();
+            if (opts.key!==chatKey(ctx())) throw Error('聊天已切换，本次未发送给导演。');
+            el.historyReadInfo.textContent=historySummary(result);
+            return result;
+        } catch(e) {
+            if (!signal.aborted && opts.key===room) el.historyReadInfo.textContent=e.message;
+            throw e;
+        }
+    }
+    el.historyInspect.onclick=()=>work('正在本机检查柏宝书摘要',async signal=>{
+        const opts=settings();
+        if (!opts.historySettings.enabled) throw Error('请先开启当前聊天的摘要读取。');
+        const state=await read(opts.depth);
+        const result=readHistory(opts,state.messages,signal);
+        return historySummary(result)+'未请求导演模型。';
+    });
+    el.depth.oninput=()=>{el.historyReadInfo.textContent='';};
 
     function loreSummary(result) {
         return '读取 '+result.books.length+' 本 · '+result.count+' 条 · '+result.chars+' 字符'
@@ -360,25 +399,39 @@ export function boot(host, buildParams, updater) {
         el.worldMissing.textContent=worldSettings.mode==='selected'&&missing.length?'已选但当前未挂载（不会读取）：'+missing.join('、'):'';
         el.worldMissing.hidden=!el.worldMissing.textContent;
     }
-    function changeWorldSettings(value) {
+    function changeReferences({world,history}) {
+        const render=history?renderHistorySettings:renderWorldSettings;
         if (job || updateNeedsReload || !room || chatKey(ctx())!==room) {
-            renderWorldSettings();
+            render();
             if (!room) info('请先打开要配置的角色单聊。',true);
             return;
         }
-        const previous=worldSettings;
-        worldSettings=normalizeWorldSettings(value);
-        try {
-            // Save the selection before changing any other saved state.
-            remember(true);
-        } catch(e) {
-            worldSettings=previous;renderWorldSettings();info(e.message,true);return;
+        // A generated preview or pending proposal belongs to the old references.
+        // Save the change atomically; retain confirmed plans and handwritten drafts.
+        const previous={worldSettings,historySettings,offer,messages,anchor};
+        const draft=el.draft.value,manualOpen=el.manual.open;
+        if (world) worldSettings=normalizeWorldSettings(world);
+        if (history) historySettings=normalizeHistorySettings(history);
+        if (offer) {
+            messages=messages.map(m=>m.decision==='待确认'?{...m,decision:'已失效'}:m);
+            offer=null;
         }
-        dropOffer();invalidatePreview();remember();refreshPlan();
-        el.worldReadInfo.textContent='';
-        renderWorldSettings();
-        info('当前聊天的导演世界书选项已保存。');
+        invalidatePreview();
+        try {remember(true);} catch(e) {
+            ({worldSettings,historySettings,offer,messages,anchor}=previous);
+            el.draft.value=draft;el.manual.open=manualOpen;
+            render();info(e.message,true);return;
+        }
+        if (el.proposal.open) el.proposal.close();
+        if (previous.offer) renderThread();
+        refreshPlan();
+        if (world) el.worldReadInfo.textContent='';
+        render();
+        info(history?'当前聊天的柏宝书选项已保存。':'当前聊天的导演世界书选项已保存。');
     }
+    const changeWorldSettings=world=>changeReferences({world});
+    el.historyEnabled.onchange=()=>changeReferences({history:{...historySettings,enabled:el.historyEnabled.checked}});
+    el.historyLimit.onchange=()=>changeReferences({history:{...historySettings,limit:Number(el.historyLimit.value)}});
     el.worldMode.onchange=()=>changeWorldSettings({...worldSettings,mode:el.worldMode.value});
     el.worldEntries.onchange=()=>changeWorldSettings({...worldSettings,entries:el.worldEntries.value});
     el.worldLimit.onchange=()=>changeWorldSettings({...worldSettings,limit:Number(el.worldLimit.value)});

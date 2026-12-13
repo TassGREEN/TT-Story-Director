@@ -10,6 +10,7 @@ if (window.top === window && !document.getElementById('yd-story-director')) {
     const host = {
         context, input, events:context().eventSource, types:context().eventTypes,
         worldbooks:{names:()=>worldInfo.selected_world_info,load:name=>worldInfo.loadWorldInfo(name)},
+        baibai:()=>globalThis.STBaiBaiBook,
         busy: () => Boolean(tt.isGenerating?.() || tt.is_send_press || tt.canSubmitAgentGuidance?.('x') ||
             document.body.dataset.generating === 'true'),
         attached: () => Boolean(document.getElementById('file_form_input')?.files?.length),
