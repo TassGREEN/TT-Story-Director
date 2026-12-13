@@ -288,7 +288,13 @@ test('助手选择沿用原有授权，目录读取标记单独确认；只读�
     assert.equal(node.querySelectorAll('input:checked').length,1);
     assert.match(node.textContent,/角色、预设与世界书/);
     assert.match(node.textContent,/外观、排版与性能/);
+    const fix=Array.from(node.querySelectorAll('.tool-option')).find(label=>label.textContent.includes('按楼校正回复'));
+    assert.match(fix.textContent,/授权后直改/);
+    assert.equal(fix.querySelector('input').checked,false);
+    fix.querySelector('input').click();
+    assert.equal(fix.querySelector('input').checked,true);
     node.querySelector('button[aria-label="选用只读工具"]').click();
+    assert.equal(fix.querySelector('input').checked,false);
     const enabled=Array.from(node.querySelectorAll('.tool-option')).filter(label=>label.querySelector('input').checked);
     assert(enabled.some(label=>label.textContent.includes('角色书架') && label.textContent.includes('预览确认')));
     assert(!enabled.some(label=>label.textContent.includes('逐次确认')));

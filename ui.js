@@ -106,9 +106,17 @@ export async function mount(services) {
         for (const [key,b] of buttons) b.setAttribute('aria-pressed',String(page===key));
         view=null;
         if (next==='director') {
-            if(director.attached || frame.hidden) return;
+            if(frame.hidden) return;
+            if(director.attached) {
+                if(focus==='fix') director.showCorrection();
+                return;
+            }
             pane.replaceChildren(empty('正在打开故事导演…'));
-            try {await director.show(pane);}
+            try {
+                await director.show(pane);
+                if(token===generation && focus==='fix' && !director.showCorrection())
+                    toast('按楼校正面板需要内置版导演。可直接对已授权的砚台助手说要修哪一楼。',true);
+            }
             catch(e) {
                 if(token===generation) pane.replaceChildren(div('scroll-page',
                     empty('故事导演暂时不可用',appError(e)),div('actions',btn('重新打开',()=>go('director'),{symbol:'refresh'}))));
@@ -177,6 +185,7 @@ export async function mount(services) {
         if(page!=='director') await assistant.refresh();
     }
     return {open,hide,toast,approve:modal.approve,onBridge,
+        get visible(){return !frame.hidden;},
         get pending(){return assistant.pending || Boolean(services.notesDraft || root.querySelector('dialog[open]') ||
             (page==='settings' && !frame.hidden && (view?.querySelector('.tool-actions .primary:enabled') ||
                 document.activeElement?.closest?.('#rm_api_block'))));},

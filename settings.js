@@ -1,4 +1,4 @@
-import {CATALOG,VERSION,toolId,SUMMARY_TOOL,READ_TOOL} from './catalog.js';
+import {CATALOG,VERSION,toolId,SUMMARY_TOOL,READ_TOOL,FIX_TOOL} from './catalog.js';
 import {BRIDGE_TOOLS, LABELS, MODES, permits} from './bridge/contract.js';
 import {allowed,saveTools} from './profile.js';
 import {connectionPanel} from './connection-panel.js';
@@ -90,6 +90,7 @@ async function toolPanel(services,ui,profile,count) {
                 body:div('stack',hint('所有原生助手会话将共用所选的 '+ids.length+' 个砚台工具。保留原有的模型、指令和其他工具。'),
                     ids.includes(toolId(SUMMARY_TOOL))?hint('允许查询其他助手会话的标题和摘要。砚台新对话会带上酒馆概况、固定笔记和近期摘要；已授权插件清单时含已启用的插件名和版本。'):null,
                     ids.includes(toolId(READ_TOOL))?hint('允许助手按需读取其他助手会话的可见问答原文，结果将交给助手模型，不再逐次确认。'):null,
+                    ids.includes(toolId(FIX_TOOL))?hint('允许按楼校正直接改写当前单聊指定角色回复，不再弹窗。必要时将目标正文和参考排版交给共用模型，可能计费；切换聊天前可撤销。'):null,
                     review?hint('查看含名称的目录、切换角色和更改设置仍须在本机逐次确认。'):null,
                     hint('不会改变原生助手的脚本执行、界面操作等其他权限。'))});
             if(!yes || !save.isConnected) return;
@@ -118,7 +119,7 @@ async function toolPanel(services,ui,profile,count) {
     const read=btn('选用只读工具',()=>{
         // Read-only is not consent to share other conversations.
         for(const item of available) {
-            if(item.sessionOnly) continue;
+            if(item.sessionOnly && !item.write) continue;
             if(item.write) choices.delete(item.id);
             else choices.add(item.id);
         }
@@ -134,7 +135,7 @@ async function toolPanel(services,ui,profile,count) {
         const group=t.section??'诊断与插件';
         if(!groups.has(group)) groups.set(group,[]);
         groups.get(group).push(el('label','tool-option',check,div('',row(el('strong','',t.title),
-            !available.some(o=>o.id===id)?flag('未注册','red'):t.sessionOnly?flag('授权后直读','gold'):
+            !available.some(o=>o.id===id)?flag('未注册','red'):t.name===FIX_TOOL?flag('授权后直改','gold'):t.sessionOnly?flag('授权后直读','gold'):
             t.write?flag('逐次确认','gold'):t.confirm?flag('预览确认','gold'):null),hint(t.description))));
     }
     update();
@@ -190,7 +191,7 @@ export function bridgeView(services,ui) {
     const capabilities=tools.map(t=>div('capability',div('stack-tight',el('strong','',t.title),text(t.name,'mono muted')),
         t.confirm?flag('逐次确认','gold'):icon('check')));
     return div('stack',
-        hint('本机直连，不经过内置助手。重开 TT 后沿用开关和权限，不开放助手跨会话工具。'),
+        hint('本机直连，不经过内置助手。重开 TT 后沿用开关和权限，不开放助手跨会话和按楼校正工具。'),
         div('stack',spread(row(div('round-icon',icon('link')),
             div('stack-tight',el('h3','',enabled?'已开启 · '+LABELS[mode]:'本机调试桥已关闭'),
                 el('p','hint bridge-message',enabled?'':'重启后仍关闭。下次手动开启时使用「'+LABELS[remembered]+'」。'))),

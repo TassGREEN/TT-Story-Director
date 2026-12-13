@@ -137,6 +137,44 @@ async function checkMemory({load,w,path,api,sessions,shared,generated,profile}) 
     }
 }
 
+// Use a real mounted chat and JSONL persistence. Neither a provider nor an
+// installation is involved. One local repair and one replayed patch share a save.
+async function checkCorrection({fixture,tt,w,ctx,callback,generated,service,runId,sessionId}) {
+    const file='offline-correction';
+    const content=['<story>参考正文绝不能发出。</story>','历史玩家','<story>桥上有雨。','另一条玩家','他推门而入。'];
+    const msgs=content.map((mes,i)=>({name:i%2?'User':'Other',mes,is_user:!!(i%2),is_system:false,
+        send_date:'2026-01-01T12:00:00Z',extra:{}}));
+    Object.assign(msgs[2],{swipe_id:1,swipes:['原来的另一个版本',content[2]],
+        swipe_info:[{extra:{}},{extra:{}}],variables:[{rank:1},{rank:2}]});
+    const header={user_name:'User',character_name:'Other',chat_metadata:{integrity:'isolated-correction'}};
+    fixture.chatFiles.set(file,[header,...msgs].map(row=>JSON.stringify(row)).join('\n'));
+    await tt.openCharacterChat(file);
+    assert.equal(ctx().chatId,file);
+    assert.equal(ctx().chat.length,5);
+    const before=generated.length;
+    const meta={target:{kind:'session',sessionId},runId,signal:new w.AbortController().signal};
+    const answer=await callback(Object.assign(Object.create(null),{floors:'2-4'}),meta);
+    assert.equal(answer.state,'saved',answer.note);
+    assert.deepEqual(json(answer.changed),[2,4]);
+    assert.deepEqual(json(answer.skipped),[3]);
+    assert.equal(generated.length,before+1);
+    const sent=generated.at(-1).payload;
+    assert.equal(sent.type,'quiet');
+    assert.equal(sent.model,'fixture-model');
+    assert.doesNotMatch(JSON.stringify(sent.messages),/参考正文|玩家|桥上有雨|另一个版本|rank|合成测试环境/);
+    function records() {return fixture.chatFiles.get(file).split('\n').slice(1).map(line=>JSON.parse(line));}
+    const saved=records();
+    assert.deepEqual(saved.map(r=>r.mes),[...content.slice(0,2),content[2]+'</story>',content[3],'<story>'+content[4]+'</story>']);
+    assert.deepEqual(saved[2].swipes,['原来的另一个版本',saved[2].mes]);
+    assert.equal(saved[2].swipe_id,1);
+    assert.deepEqual(saved[2].variables,msgs[2].variables);
+    assert.deepEqual(json(ctx().chat.map(row=>row.mes)),saved.map(row=>row.mes));
+    assert.equal((await service.run({action:'undo'})).state,'undone');
+    assert.deepEqual(records().map(r=>r.mes),content);
+    assert.deepEqual(records()[2].swipes,msgs[2].swipes);
+    assert.equal(generated.length,before+1);
+}
+
 for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identity.platform,async()=>{
     const {window:w,load,fixture,startHost,getModule}=await createBrowserRuntime({identity});
     const {errors,failed}=captureBrowserErrors(w);
@@ -145,7 +183,13 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
     const generated=[];
     fixture.backend.handle=request=>{
         const res=direct(request);
-        if(request.url.endsWith('/generate')) generated.push({url:request.url,payload:JSON.parse(request.body)});
+        if(request.url.endsWith('/generate')) {
+            generated.push({url:request.url,payload:JSON.parse(request.body)});
+            if(generated.at(-1).payload.messages[0].content.includes('逐楼校对员')) {
+                const replies=[{floor:4,edits:[{before:'他推门而入。',after:'<story>他推门而入。</story>'}]}];
+                res.body=JSON.stringify({choices:[{message:{content:JSON.stringify({replies})}}]});
+            }
+        }
         if(request.url==='/api/settings/get'){
             const payload=JSON.parse(res.body);
             const cfg=JSON.parse(payload.settings);
@@ -175,7 +219,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         }
         return res;
     };
-    let app;
+    let app,fixer;
     try {
         await startHost();
         const tt=(await load('script.js')).namespace;
@@ -199,6 +243,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         },set(i){index.set.call(this,i);}});
         const api=w.__TAURITAVERN__.api;
         app=createDiagnostics({api,context:ctx,host:tt,getTools:()=>registration,
+            corrections:{invoke:(...args)=>fixer.invoke(...args)},
             extensions:getModule('scripts/extensions.js').namespace,busy:()=>tt.isGenerating(),
             approve:prompt=>{log.push(prompt);return true;}});
         // Web Host accepts tool registration but has no model runner. Invoke the
@@ -217,7 +262,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
             return json(result);
         };
         const info=await run('tt_workspace');
-        assert.deepEqual(info.session,{registered:19,failed:[]});
+        assert.deepEqual(info.session,{registered:20,failed:[]});
         assert.deepEqual(info.capabilities,{openCharacter:true,selectPreset:true,setWorldbook:true,setTheme:true});
         assert.equal(info.counts.characters,2);
         assert.equal(info.counts.themes,2);
@@ -298,7 +343,8 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
                     assert.equal(dto.sessionId,session.id);
                     const page=history.filter(x=>x.seq<(dto.beforeSeq??Infinity));
                     return {session,messages:page.slice(-dto.limit),lastSeq:history.length,
-                        nextBeforeSeq:page.length>dto.limit?page.at(-dto.limit).seq:null,activeRun:null};
+                        nextBeforeSeq:page.length>dto.limit?page.at(-dto.limit).seq:null,
+                        activeRun:fixer?{sessionId:session.id,runId:'fix_run',createdAt:new Date().toISOString()}:null};
                 }
                 case 'load_llm_connection': return {connection:connection?.id===dto.connectionId?json(connection):null};
                 case 'save_llm_connection': writes.push('connection');connection=json(dto.connection);return {};
@@ -352,9 +398,19 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
             assert.equal(generated.length,3);
             assert.equal(ctx().characters[ctx().characterId].avatar,second.avatar);
             assert.equal(read().oai_settings.preset_settings_openai,presets.items[0].name);
+            manager.modelTargets=[target];
+            await (await shared.view()).apply(0);
+            const {FIX_TOOL,toolId}=(await load(path('catalog.js'))).namespace;
+            profile.tools.allow.push(toolId(FIX_TOOL));
+            history.push({seq:3,runId:'fix_run',message:{role:'user',parts:[{type:'text',text:'修第2到4楼的格式'}]}});
+            const {createCorrections}=(await load(path('correction/index.js'))).namespace;
+            fixer=createCorrections({api:{agent:{sessions}},context:ctx,host:tt,busy:()=>tt.isGenerating(),connections:shared});
+            await checkCorrection({fixture,tt,w,ctx,callback:callbacks.get(FIX_TOOL),generated,service:fixer,
+                runId:'fix_run',sessionId:session.id});
         } finally {api.llmConnections=previous;}
         assert.deepEqual(errors,[]);
     } finally {
+        fixer?.dispose();
         app?.dispose();
         await w.happyDOM.close();
     }

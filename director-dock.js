@@ -90,7 +90,7 @@ export function createDirectorDock({host,services,reopen,hide,onBusy,manage,load
                 if(find('yd-director-live') || builtin) throw Error('检测到未完成的导演实例，请重开 TT。');
                 try {
                     builtin=create({tt:services.tt,context:services.context,busy:services.busy,
-                        connections:services.connections,bridgeBusy:services.diagnostics.isWorking,reopen,manage});
+                        corrections:services.corrections,connections:services.connections,bridgeBusy:services.diagnostics.isWorking,reopen,manage});
                 } catch {
                     throw Error('内置故事导演初始化失败。请核对酒馆版本和聊天事件后再试。');
                 }
@@ -125,6 +125,11 @@ export function createDirectorDock({host,services,reopen,hide,onBusy,manage,load
     }
     return {
         show,leave,
+        showCorrection(){
+            if(!active?.panel.showCorrection) return false;
+            active.panel.showCorrection();
+            return true;
+        },
         get attached(){return Boolean(active);},
         dispose() {
             disposed=true;

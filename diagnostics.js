@@ -1,4 +1,4 @@
-import { checkedTool } from './catalog.js';
+import { checkedTool, FIX_TOOL } from './catalog.js';
 import { BRIDGE_TOOLS, BridgeFault, checkBridgeTool, permits, captureSetter } from './bridge/contract.js';
 import { changeSetting, readSettings } from './bridge/plugin-settings.js';
 import { logDetails, nativeCall, runScript } from './bridge/probes.js';
@@ -13,19 +13,19 @@ const ttEvents = [
     'MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_SWIPED','MESSAGE_DELETED',
     'PRESET_CHANGED','CONNECTION_PROFILE_LOADED','WORLD_INFO_ACTIVATED','TOOL_CALLS_PERFORMED',
 ];
-const knownEvents = new Set([...ttEvents,...BRIDGE_TOOLS.map(t=>t.name),'bridge_read','bridge_debug','bridge_full',
+const knownEvents = new Set([...ttEvents,...BRIDGE_TOOLS.map(t=>t.name),FIX_TOOL,'bridge_read','bridge_debug','bridge_full',
     'bridge_connected','bridge_disconnected','workbench_ready','session_started','session_ended']);
 const sources = ['ui','agent','codex','tt','system'];
 const states = ['ok','error','start','cancelled'];
 const cancellation = () => new DiagnosticError('已取消操作。');
 
 export function createDiagnostics({api,extensions,context,busy,approve,onEvent,host,getMode=()=>'read',getRememberedMode=getMode,
-    getTools,connections,sessionMemory,restartReady,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
+    getTools,connections,sessionMemory,corrections,restartReady,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
     const events = [], listeners = [];
     let disposed = false, reloadRequired = false, pending = null, saved = 0;
     const jobs=createJobs(record);
     const isWorking=()=>Boolean(pending || jobs.busy());
-    const blocksWrite=()=>busy() || jobs.busy() || directorStatus().busy;
+    const blocksWrite=()=>busy() || jobs.busy() || directorStatus().busy || corrections?.busy;
     let revision=0;
     function record(name,source='system',status='ok') {
         if (disposed || !knownEvents.has(name) || !sources.includes(source) || !states.includes(status)) return;
@@ -152,6 +152,7 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         const confirm=(prompt,commit)=>review(tool,args,meta,prompt,commit);
         const controls={api,host,extensions,context,jobs,review:confirm,source,getTools,loadWorld,loadPower,
             connections,restartReady:external?restartReady:null,memoryCapabilities:external?sessionMemory?.capabilities:null,
+            correctionAccess:external?corrections?.authorized:null,
             signal:signal??new AbortController().signal,markReload:()=>{reloadRequired=true;},
             read:(op,params)=>execute(op,params,meta)};
         record(name,source,'start');
@@ -179,6 +180,10 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
                 case 'tt_chat_send': result=await sendChat(controls,args); break;
                 case 'tt_native': result=await nativeCall(controls,args); break;
                 case 'tt_run_script': result=await runScript(controls,args); break;
+                case FIX_TOOL:
+                    if(!session || !corrections) throw new DiagnosticError('仅限原生助手按楼校正。');
+                    result=await corrections.invoke(args,meta);
+                    break;
                 default: {
                     if(tool.sessionOnly) {
                         if(!sessionMemory || !session) throw new DiagnosticError('仅限原生助手会话。');

@@ -142,7 +142,7 @@ test('同一套 Session 工具通过注册执行；每次操作单独确认、�
     const api={agent:{tools:{register:(definition,run)=>registrations.set(definition.name,run)}}};
     const {exec,writes}=fixture({approve:async prompt=>{prompts.push(prompt);return true;}});
     const tools=await registerTools(api,exec);
-    assert.equal(tools.filter(t=>t.ok).length,19);
+    assert.equal(tools.filter(t=>t.ok).length,20);
     const run=registrations.get('tt_toggle_plugin');
     const meta={...agent,signal:new AbortController().signal};
     const result=await run(toggle,meta);

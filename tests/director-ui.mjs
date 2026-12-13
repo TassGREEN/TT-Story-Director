@@ -110,7 +110,7 @@ test('只有砚台：继承旧记录而非旧连接，切换聊天、切页和�
     assert.equal(field(root,'direction').value,'旧版大纲');
     assert.equal(field(root,'historyEnabled').checked,true);
     assert.match(field(root,'thread').textContent,/旧讨论/);
-    assert.equal(root.querySelectorAll('[data-tab]').length,3);
+    assert.equal(root.querySelectorAll('[data-tab]').length,4);
     const initial=f.events.listenerCount('CHAT_CHANGED');
     input(root,'note','修改后的草稿');
     page.leave();

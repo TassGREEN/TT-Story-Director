@@ -9,7 +9,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {Window} from 'happy-dom';
 import {connectionFixture} from './connection-fixture.mjs';
 import {fixture as memoryFixture,message,at} from './memory-fixture.mjs';
-import {SUMMARY_TOOL,READ_TOOL,toolId} from '../catalog.js';
+import {SUMMARY_TOOL,READ_TOOL,FIX_TOOL,toolId} from '../catalog.js';
 import {attachedNotes} from '../sessions-branch.js';
 
 const base=new URL('../',import.meta.url);
@@ -104,7 +104,7 @@ test('安装包入口：没有独立导演与原生助手模型，仍可从魔�
     assert(panel,'missing director');
     assert.equal(panel.dataset.twBundled,'true');
     assert.equal(panel.hidden,false);
-    assert.deepEqual([...panel.querySelectorAll('[data-tab]')].map(b=>b.textContent),['商量剧情','编排与代写','导演设置']);
+    assert.deepEqual([...panel.querySelectorAll('[data-tab]')].map(b=>b.textContent),['商量剧情','编排与代写','回复校正','导演设置']);
     assert.deepEqual((await page.status()).director,{source:'builtin',loaded:true,embedded:true,busy:false});
     assert.deepEqual(imported,new Set(['/scripts/extensions.js','/script.js','/scripts/world-info.js']));
     panel.querySelector('[data-tab=talk]').click();
@@ -368,14 +368,14 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     assert.equal(localStorage.getItem(on),null);
 });
 
-test('助手通过正式入口收到相同的 19 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
+test('助手通过正式入口收到相同的 20 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
     const {tools,shadow,ctx,requests,status}=await launch(t);
     ctx.characters[0].name='<img alt="book">海港';
     ctx.characters[0].description='private full card';
     const call=(name,cancel=new AbortController())=>tools.get(name)({},{
         target:{kind:'session'},runId:'fixture-run',signal:cancel.signal,
     });
-    assert.deepEqual((await call('tt_workspace')).session,{registered:19,failed:[]});
+    assert.deepEqual((await call('tt_workspace')).session,{registered:20,failed:[]});
     assert(imported.has('/scripts/power-user.js'));
     shadow.querySelector('button[aria-label="收起工作台"]').click();
     assert(shadow.querySelector('.frame').hidden);
@@ -402,4 +402,79 @@ test('助手通过正式入口收到相同的 19 项工具；收起面板仍能�
     assert.equal(dialog.open,false);
     assert.equal((await status()).bridgeBusy,false);
     assert.deepEqual(requests,[]);
+});
+
+test('按楼校正面板从助手首页直接进入；分类、参考楼、结果对照和撤销均与助手工具联动',async t=>{
+    const page=await launch(t),f=memoryFixture(t);
+    const {ctx,shadow}=page;
+    const api=window.__TAURITAVERN__.api;
+    api.agent.sessions=f.sessions;
+    api.llmConnections=f.api.llmConnections;
+    const before='<think>不可显示内容</think><game>门外有雨。';
+    const saved=[];
+    Object.assign(ctx,f.ctx,{chat:[{mes:'<game>旧事。</game>'},{mes:'不动',is_user:true},{mes:before}],
+        saveChat:async()=>saved.push(ctx.chat.map(m=>m.mes))});
+    await shadow.querySelector('.quick[aria-label="按楼校正"]').onclick();
+    const root=document.getElementById('yd-story-director');
+    const field=name=>root.querySelector('[data-f="'+name+'"]');
+    const input=(name,value)=>{
+        const n=field(name);
+        n.value=value;n.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    assert.equal(root.querySelector('[data-page=fix]').hidden,false);
+    assert.equal(field('floors').value,'最新');
+    assert.match(field('targets').textContent,/#2/);
+    assert.equal(field('run').disabled,false);
+    const groups=Array.from(field('modes').querySelectorAll('button'));
+    assert.deepEqual(groups.map(b=>b.textContent),['修格式','纠错字','改对白','去套话','收紧节奏','按要求']);
+    groups.at(-1).click();
+    assert(field('run').disabled && field('refLabel').hidden);
+    input('instruction','把台词改自然');
+    assert.equal(field('run').disabled,false);
+    groups[0].click();
+    input('instruction','');
+    input('reference','2');
+    assert(field('run').disabled);
+    input('reference','');
+    input('floors','1');
+    assert(field('run').disabled);
+    assert.match(field('targets').textContent,/不是可校正/);
+    input('floors','0-2');
+    assert.match(field('targets').textContent,/#0、#2.*跳过 #1/);
+    field('latest').click();
+    field('run').click(); // Untrusted synthetic clicks cannot modify a chat.
+    assert.equal(saved.length,0);
+    await field('run').onclick({isTrusted:true}); // Exercise the handler in this isolated document.
+    assert.equal(saved.length,1);
+    assert.equal(saved[0][2],before+'</game>');
+    assert.match(field('report').textContent,/已原位校正 #2.*0 次模型请求/);
+    field('comparison').open=true;
+    await until(()=>field('diff').querySelector('mark'));
+    assert.match(field('diff').textContent,/门外有雨/);
+    assert.doesNotMatch(field('diff').textContent,/不可显示内容/);
+    assert.equal(field('diff').querySelector('game'),null);
+    assert.equal(field('undo').hidden,false);
+    await field('undo').onclick({isTrusted:true});
+    assert.equal(saved[1][2],before);
+    assert.equal(field('undo').hidden,true);
+    assert.equal(f.calls.length,0);
+    f.profile.tools.allow.push(toolId(FIX_TOOL));
+    f.caller.messages.push({...message(1,f.meta.runId,'user','修第2楼的格式'),createdAt:new Date(Date.now()+10).toISOString()});
+    await page.go('助手');
+    const result=await page.tools.get(FIX_TOOL)({floors:2},f.meta);
+    assert.equal(result.state,'saved');
+    assert.equal(shadow.querySelector('dialog[open]'),null);
+    assert.match(shadow.querySelector('.correction-note').textContent,/原位校正 #2/);
+    await shadow.querySelector('.correction-note button[aria-label="查看校正"]').onclick();
+    assert.equal(root.querySelector('[data-page=fix]').hidden,false);
+    assert.equal(field('undo').hidden,false);
+    input('instruction','不要带去别的聊天');
+    ctx.chatId='another';
+    ctx.chat=[{mes:'新回复'}];
+    page.events.emit('CHAT_CHANGED');
+    assert.equal(field('instruction').value,'');
+    assert.equal(field('undo').hidden,true);
+    assert.equal(field('diff').textContent,'');
+    assert.equal(saved.length,3);
+    assert.equal(f.calls.length,0);
 });

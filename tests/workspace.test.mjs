@@ -73,7 +73,7 @@ test('酒馆概览仅给数量、原生标量和能力；与目录、详情分�
     const report=await run('tt_workspace');
     assert.deepEqual(report.counts,{characters:3,favorites:2,presets:3,worldbooks:6,globalWorldbooks:2,themes:null});
     assert.deepEqual(report.display,{fontPercent:112,widthPercent:60,layout:'bubbles',noBlur:true,noShadows:false,reducedMotion:true});
-    assert.deepEqual(report.session,{registered:19,failed:[]});
+    assert.deepEqual(report.session,{registered:20,failed:[]});
     assert.doesNotMatch(JSON.stringify(report),/same|other|private|同名|旅人|夜航|主书|附书|栖霞馆/);
     assert.equal(seen.length,0);
     await assert.rejects(run('tt_characters'),fail('full'));

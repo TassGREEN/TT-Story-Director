@@ -6,6 +6,7 @@ const html = `
 <nav aria-label="导演功能">
   <button data-tab="talk">商量剧情</button>
   <button data-tab="run">编排与代写</button>
+  <button data-tab="fix">回复校正</button>
   <button data-tab="setup">导演设置</button>
 </nav>
 <div data-d="status" class="yd-status" role="status" aria-live="polite"></div>
@@ -72,6 +73,7 @@ const html = `
   <div class="yd-recent" data-d="recent" hidden></div>
   <div data-d="board" class="yd-board" hidden></div>
 </main>
+<main class="yd-page" data-page="fix" data-d="correction" hidden></main>
 <main class="yd-page" data-page="setup" hidden>
   <div class="yd-row yd-wrap">
     <strong class="yd-grow">跟随砚台助手</strong>

@@ -9,6 +9,7 @@ import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 import { resolvePending, deleteRound } from './plan-actions.js';
 import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
 import { HISTORY_LIMITS, normalizeHistorySettings, historySummary, readBaiBai } from './baibai.js';
+import { correctionPanel } from './correction.js';
 
 const ns = 'yanDirector:v1:';
 function load(key, initial) {
@@ -58,6 +59,7 @@ export function boot(host) {
         current.request=await host.connections.begin(current.aborter.signal);
     }
     let room='', messages=[], job=null, anchor='', clearUntil=0;
+    const corrections=correctionPanel(el.correction,host,()=>Boolean(job));
     let plan=null, resetUntil=0, offer=null, agreedRounds=null;
     let worldSettings=normalizeWorldSettings();
     let historySettings=normalizeHistorySettings();
@@ -212,6 +214,7 @@ export function boot(host) {
     }
     function open() {
         roomChanged();
+        corrections.refresh();
         if (!job) {options(el.preset.value);renderWorldSettings();void showConnection();}
         root.hidden=false; mini.hidden=true;
         el.thread.scrollTop=el.thread.scrollHeight;
@@ -231,6 +234,7 @@ export function boot(host) {
         el.stop.disabled=el.pause.disabled=false;
         el.footer.hidden=!value;
         mini.hidden=!value || !root.hidden;
+        corrections.refresh();
     }
     function status(label,done=0,total=1) {
         if (!job || job.aborter.signal.aborted) return;
@@ -243,6 +247,7 @@ export function boot(host) {
 
     async function work(label,fn,{needsChat=true,running=false}={}) {
         if (job) return;
+        if(host.corrections?.busy) {info('回复正在校正，请稍后再运行导演。',true);return;}
         roomChanged();
         if (needsChat && !room) { info('请先打开目标单聊。',true);return; }
         const aborter=new AbortController();
@@ -754,5 +759,6 @@ export function boot(host) {
     el.defaults.checked=Boolean(defaults);
     roomChanged();
     tab('talk');
-    return {root,mini,open,hide:ui.hide,stop:()=>cancel('工作台已关闭')};
+    return {root,mini,open,hide:ui.hide,stop:()=>cancel('工作台已关闭'),
+        showCorrection:()=>{tab('fix');corrections.refresh();},dispose:corrections.dispose};
 }

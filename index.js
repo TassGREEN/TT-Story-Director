@@ -1,4 +1,4 @@
-import { registerTools,toolId } from './catalog.js';
+import { registerTools,toolId,FIX_TOOL } from './catalog.js';
 import { createDiagnostics } from './diagnostics.js';
 import { deferToPrimary,listPlugins } from './diagnostics-plugins.js';
 import { createBridge } from './bridge/client.js';
@@ -7,6 +7,7 @@ import { createConnections } from './connections.js';
 import { directorStatus } from './director-dock.js';
 import { allowed,savingProfile } from './profile.js';
 import { createSessionMemory } from './memory/index.js';
+import { createCorrections } from './correction/index.js';
 
 const fail=message=>globalThis.toastr?.error?.(message,'砚台');
 function installEntries(show) {
@@ -55,8 +56,16 @@ function start(extensions,tt) {
     let panel,opening,bridgeState={status:'off',message:''};
     const preferences=createPreferences();
     const working=()=>busy() || tt.isChatSaving || tt.canSubmitAgentGuidance?.('x') ||
-        directorStatus().busy || diagnostics.isWorking();
+        directorStatus().busy || diagnostics.isWorking() || corrections.busy;
     const connections=createConnections({api,context,busy:()=>working() || sessionMemory.busy});
+    const corrections=createCorrections({api,context,host:tt,connections,
+        busy:()=>busy() || directorStatus().busy || diagnostics.isWorking() || sessionMemory.busy,
+        record:(...args)=>diagnostics.record(...args),
+        notify:(message,bad)=>{
+            if(panel?.visible) panel.toast(message,bad);
+            else globalThis.toastr?.[bad?'warning':'info']?.(message,'砚台 · 回复校正',{escapeHtml:true});
+        },
+    });
     const sessionMemory=createSessionMemory({api,connections,busy:working,
         notify:(message,bad)=>panel?.toast(message,bad),
         environment:profile=>{
@@ -75,6 +84,7 @@ function start(extensions,tt) {
                 } catch { /* A missing plugin catalogue should not drop the notes. */ }
             }
             if(ids.includes(toolId('tt_workspace'))) facts.push('资源、连接和显示状态可用 tt_workspace 核对。');
+            if(ids.includes(toolId(FIX_TOOL))) facts.push('用户明确要求修指定楼或最新角色回复时可用 tt_fix_reply；默认只修格式，按原楼号保存。');
             return facts.join('\n');
         },
     });
@@ -86,10 +96,10 @@ function start(extensions,tt) {
         return !(working() || sessionMemory.busy || activeRuns.length || savingProfile(api) || panel?.pending ||
             composer.value.length || document.querySelector('.ttia-composer textarea')?.value.length ||
             document.getElementById('file_form_input')?.files?.length ||
-            document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea'));
+            document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea, #yd-story-director [data-f=instruction][data-unsaved=true]'));
     }
     const services={
-        api,context,busy,tt,connections,sessionMemory,
+        api,context,busy,tt,connections,sessionMemory,corrections,
         get bridgeState(){return bridgeState;},
         get bridgeEnabled(){return bridge.enabled;},
         get bridgeMode(){return bridge.mode;},
@@ -106,7 +116,7 @@ function start(extensions,tt) {
             await writeClipboardText(text);
         },
     };
-    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,sessionMemory,restartReady,host:tt,getMode:()=>bridge.mode,
+    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,sessionMemory,corrections,restartReady,host:tt,getMode:()=>bridge.mode,
         getRememberedMode:preferences.mode,getTools:()=>registered,
         approve:async item=>(await getPanel()).approve(item),
         onEvent:event=>panel?.onEvent(event),
@@ -158,7 +168,7 @@ function start(extensions,tt) {
     diagnostics.record('workbench_ready');
     window.addEventListener('pagehide',()=>{
         window.removeEventListener('storage',onStorage);
-        panel?.dispose();sessionMemory.dispose();bridge.stop();diagnostics.dispose();
+        panel?.dispose();corrections.dispose();sessionMemory.dispose();bridge.stop();diagnostics.dispose();
     },{once:true});
 }
 
