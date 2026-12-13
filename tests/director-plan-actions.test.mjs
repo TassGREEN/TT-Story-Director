@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolvePending, deleteRound } from '../plan-actions.js';
-import { signature, checkPlan, turnContext } from '../outline.js';
+import { resolvePending, deleteRound } from '../director/plan-actions.js';
+import { signature, checkPlan, turnContext } from '../director/outline.js';
 
 const opts={actor:'玩家',direction:'故事',requirements:'',rounds:4};
 function fixture() {

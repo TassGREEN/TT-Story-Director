@@ -11,7 +11,6 @@ import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 import { resolvePending, deleteRound } from './plan-actions.js';
 import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
 import { HISTORY_LIMITS, normalizeHistorySettings, historySummary, readBaiBai } from './baibai.js';
-import { versionDisplay } from './updater.js';
 
 const ns = 'yanDirector:v1:';
 function load(key, initial) {
@@ -39,7 +38,7 @@ function delay(signal) {
     });
 }
 
-export function boot(host, buildParams, updater) {
+export function boot(host, buildParams) {
     const ui=mountPanel();
     const { el, root, mini, tab }=ui;
     const command=createController(host);
@@ -73,7 +72,6 @@ export function boot(host, buildParams, updater) {
     }
     let room='', messages=[], job=null, anchor='', clearUntil=0;
     let plan=null, resetUntil=0, offer=null, agreedRounds=null;
-    let updateNeedsReload=false;
     let worldSettings=normalizeWorldSettings();
     let historySettings=normalizeHistorySettings();
     fill(el.historyLimit,HISTORY_LIMITS.map(n=>[String(n),n.toLocaleString('zh-CN')+' 字符'+
@@ -250,10 +248,10 @@ export function boot(host, buildParams, updater) {
         root.hidden=false; mini.hidden=true;
         el.thread.scrollTop=el.thread.scrollHeight;
     }
-    ui.menu.onclick=ui.settings.onclick=el.show.onclick=open;
+    el.show.onclick=host.reopen;
 
     function cancel(reason='已暂停') {
-        if (!job || job.nonCancelable) return;
+        if (!job) return;
         job.reason=reason;
         job.aborter.abort();
         el.stop.disabled=el.pause.disabled=true;
@@ -263,7 +261,6 @@ export function boot(host, buildParams, updater) {
     function lock(value) {
         root.querySelectorAll('[data-work],input,select,textarea').forEach(node=>node.disabled=value);
         el.stop.disabled=el.pause.disabled=false;
-        el.stop.hidden=el.pause.hidden=Boolean(value && job?.nonCancelable);
         el.footer.hidden=!value;
         mini.hidden=!value || !root.hidden;
     }
@@ -276,13 +273,12 @@ export function boot(host, buildParams, updater) {
     }
     el.pause.onclick=el.stop.onclick=()=>cancel();
 
-    async function work(label,fn,{needsChat=true,running=false,nonCancelable=false}={}) {
+    async function work(label,fn,{needsChat=true,running=false}={}) {
         if (job) return;
-        if (updateNeedsReload) {info('插件文件已更新，请到「连接与预设 → 插件更新」刷新页面后继续。',true);return;}
         roomChanged();
         if (needsChat && !room) { info('请先打开目标单聊。',true);return; }
         const aborter=new AbortController();
-        const current=job={aborter,room,done:0,inChat:false,running,calls:0,nonCancelable};
+        const current=job={aborter,room,done:0,inChat:false,running,calls:0};
         lock(true); status(label);
         el.stop.textContent=el.pause.textContent=running?'暂停':'取消';
         const since=Date.now();
@@ -401,7 +397,7 @@ export function boot(host, buildParams, updater) {
     }
     function changeReferences({world,history}) {
         const render=history?renderHistorySettings:renderWorldSettings;
-        if (job || updateNeedsReload || !room || chatKey(ctx())!==room) {
+        if (job || !room || chatKey(ctx())!==room) {
             render();
             if (!room) info('请先打开要配置的角色单聊。',true);
             return;
@@ -493,77 +489,6 @@ export function boot(host, buildParams, updater) {
         await complete(ctx(),connection(),[{role:'user',content:'请只回复 OK。'}],{},signal,buildParams);
         return '导演模型已返回文本，连接正常。';
     },{needsChat:false});
-
-    el.loadedVersion.textContent=updater?.version?'v'+updater.version:'未知';
-    function updateInfo(text,error=false) {
-        el.updateInfo.textContent=text;
-        el.updateInfo.dataset.error=String(error);
-    }
-    function showUpdateState(data={}) {
-        const display=versionDisplay({loaded:updater?.version,...data});
-        el.updateVersion.textContent=display.text;
-        el.updateVersion.dataset.state=display.state;
-    }
-    el.checkUpdate.onclick=()=>work('正在检查插件更新',async signal=>{
-        if (!updater) throw Error('此环境不支持插件内更新。');
-        showUpdateState();
-        el.updateVersion.textContent='检查中…';
-        updateInfo('正在检查远端提交与版本号…');
-        try {
-            const result=await updater.check(signal);
-            signal.throwIfAborted();
-            const installed=result.installedVersion,remote=result.remoteVersion;
-            updateNeedsReload=Boolean(installed && installed!==updater.version);
-            showUpdateState({installed,remote,upToDate:result.isUpToDate});
-            el.reloadUpdate.hidden=!updateNeedsReload;
-            const loaded='当前运行 v'+updater.version;
-            const local='本地：'+(installed?'v'+installed+' · ':'')+(result.currentBranchName||'未知分支')+' @ '+result.currentCommitHash.slice(0,7);
-            const label=updateNeedsReload?'已安装 v'+installed+'，请刷新页面生效'
-                :result.isUpToDate?'本地提交已是最新'+(installed?'，无需更新':'；未能读取本地版本号')
-                :remote?'发现更新：v'+updater.version+' → v'+remote:'发现远端新提交（暂无法读取版本号）';
-            updateInfo(label+'\n'+loaded+'\n'+local+(result.isUpToDate?'':'\n远端：'+(remote?'v'+remote:'版本号未知')+'；点击「直接拉取更新」。')+'\n来源：'+result.remoteUrl);
-            return label;
-        } catch(e) {
-            showUpdateState();
-            el.updateVersion.textContent=signal.aborted?'未检查':'检查失败';
-            updateInfo(signal.aborted?'已取消检查。':e.message,!signal.aborted);
-            throw e;
-        }
-    },{needsChat:false});
-    el.pullUpdate.onclick=()=>work('正在拉取插件更新',async()=>{
-        if (!updater) throw Error('此环境不支持插件内更新。');
-        if (host.busy()) throw Error('请先等待主聊天生成结束，再更新插件。');
-        remember(true);
-        el.updateVersion.dataset.state='idle';
-        el.updateVersion.textContent='拉取中…';
-        updateInfo('TT 正在拉取已配置的 Git 分支，请勿退出应用。');
-        try {
-            const result=await updater.pull();
-            const installed=result.installedVersion;
-            const commit=result.shortCommitHash?' · '+result.shortCommitHash:'';
-            updateNeedsReload=!result.isUpToDate||Boolean(installed&&installed!==updater.version);
-            showUpdateState({installed,downloaded:updateNeedsReload,upToDate:result.isUpToDate});
-            el.reloadUpdate.hidden=false;
-            const label=updateNeedsReload?'已安装'+(installed?' v'+installed:'新提交（版本号未知）')+commit+'，请刷新页面生效'
-                :'本地提交已是最新'+commit+'，无需再次拉取。';
-            updateInfo(label+'\n当前运行 v'+updater.version+(updateNeedsReload?'；刷新后加载新版本。已保存的计划不会被清除。':''));
-            return label;
-        } catch(e) {
-            showUpdateState();
-            el.updateVersion.textContent='拉取失败';
-            updateInfo(e.message+'\n请核对网络与安装来源。未自动重试。',true);
-            throw e;
-        }
-    },{needsChat:false,nonCancelable:true});
-    el.reloadUpdate.onclick=()=>{
-        if (job) return;
-        if (host.busy() || host.attached() || host.input()?.value || document.querySelector('.mes_edit_textarea, dialog[open]')) {
-            updateInfo('请先完成生成、编辑或处理主输入框草稿和附件，再刷新。',true);
-            return;
-        }
-        try {remember(true);globalThis.location.reload();}
-        catch(e) {updateInfo(e.message,true);}
-    };
 
     function decision(label) {
         const msg=messages.findLast(m=>m.role==='assistant' && m.decision==='待确认');
@@ -865,12 +790,12 @@ export function boot(host, buildParams, updater) {
     el.once.onclick=()=>start(true);
 
     for (const k of ['CHAT_CHANGED','CHAT_LOADED']) {
-        if (host.types[k]) host.events.on(host.types[k],()=>{
+        if (host.types[k]) host.listen(host.types[k],()=>{
             if (job) cancel('聊天已切换或重载');
             roomChanged();
         });
     }
-    host.events.on(host.types.GENERATION_STOPPED,()=>{if(job?.running)cancel('收到酒馆停止指令');});
+    if (host.types.GENERATION_STOPPED) host.listen(host.types.GENERATION_STOPPED,()=>{if(job?.running)cancel('收到酒馆停止指令');});
     const initial=load('connection',{mode:'custom',preset:'none',depth:6,tokens:4096,defaults:false});
     options(initial.mode,initial.preset);
     el.url.value=initial.url||''; el.model.value=initial.model||'';
@@ -880,5 +805,5 @@ export function boot(host, buildParams, updater) {
     el.defaults.checked=Boolean(initial.defaults);
     roomChanged();
     tab(initial.mode==='custom' && !initial.model ? 'setup':'talk');
-    return ui;
+    return {root,mini,open,hide:ui.hide,stop:()=>cancel('工作台已关闭')};
 }

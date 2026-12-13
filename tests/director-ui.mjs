@@ -1,0 +1,362 @@
+// Optional DOM suite. No TT instance, disk profile, network, or real provider.
+import {Window} from 'happy-dom';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {createBuiltin} from '../director/runtime.js';
+import {createDirectorDock,directorStatus} from '../director-dock.js';
+import {createDiagnostics} from '../diagnostics.js';
+import {mount} from '../ui.js';
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const key=id=>'yanDirector:v1:'+JSON.stringify(['player.png',id]);
+const field=(root,name)=>root.querySelector('[data-d="'+name+'"]');
+const input=(root,name,value)=>{
+    const node=field(root,name);
+    node.value=value;
+    node.dispatchEvent(new Event('input',{bubbles:true}));
+};
+const trigger=async(root,name)=>{await field(root,name).onclick();await tick();};
+
+function fixture(t) {
+    const win=new Window({url:'http://localhost/',settings:{
+        disableCSSFileLoading:true,disableJavaScriptFileLoading:true,handleDisabledFileLoadingAsSuccess:true,
+    }});
+    for(const name of ['document','localStorage','MutationObserver','Event','window']) {
+        const old=Object.getOwnPropertyDescriptor(globalThis,name);
+        Object.defineProperty(globalThis,name,{value:win[name],writable:true,configurable:true});
+        t.after(()=>old?Object.defineProperty(globalThis,name,old):delete globalThis[name]);
+    }
+    t.after(()=>win.happyDOM.close());
+    document.body.innerHTML='<textarea id="send_textarea"></textarea><input id="file_form_input" type="file">';
+    const events=new EventEmitter();
+    const types=Object.fromEntries(['CHAT_CHANGED','CHAT_LOADED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_EDITED',
+        'MESSAGE_SWIPED','MESSAGE_DELETED','GENERATION_STARTED','GENERATION_STOPPED'].map(k=>[k,k]));
+    const sent=[],calls=[],answers=[];
+    const ctx={eventSource:events,eventTypes:types,characterId:0,characters:[{avatar:'player.png'}],
+        chatId:'demo-A',name1:'作者',name2:'角色',chat:[{mes:'桥边见。'}],
+        ConnectionManagerRequestService:{
+            getSupportedProfiles:()=>[{id:'fake',name:'虚拟导演'}],
+            async sendRequest(id,messages,max,{signal}) {
+                assert.equal(id,'fake');
+                calls.push(messages);
+                const answer=answers.shift();
+                if(typeof answer==='function') return answer(signal);
+                assert.ok(answer,'unexpected provider call');
+                return {content:JSON.stringify(answer)};
+            },
+        },
+    };
+    localStorage.setItem('yanDirector:v1:connection',JSON.stringify({mode:'profile:fake',preset:'none',depth:6,tokens:4096}));
+    const tt={
+        sendMessageAsUser:()=>assert.fail('no bridge send while a director job is active'),
+        async sendTextareaMessage() {
+            const textarea=document.getElementById('send_textarea');
+            sent.push(textarea.value);
+            ctx.chat.push({is_user:true,mes:textarea.value});
+            textarea.value='';
+            events.emit('MESSAGE_SENT',ctx.chat.length-1);
+            ctx.chat.push({is_user:false,mes:'角色答复 '+sent.length});
+            events.emit('MESSAGE_RECEIVED',ctx.chat.length-1);
+        },
+        waitForGenerationIdle:async()=>{},
+    };
+    const services={context:()=>ctx,tt,busy:()=>false,api:{agent:{}},tools:[],bridgeState:{status:'off'}};
+    const diagnostics=createDiagnostics({...services,host:tt,getMode:()=>'full',approve:()=>assert.fail('unexpected prompt')});
+    services.diagnostics=diagnostics;
+    const layers=[];
+    const build=options=>{
+        const panel=createBuiltin(options,{}, {selected_world_info:[]});
+        layers.push(panel);
+        return panel;
+    };
+    const load=async()=>build;
+    function dock(opts={}) {
+        const host=document.createElement('div');
+        host.id='tt-workbench';
+        const pane=document.createElement('div');
+        host.attachShadow({mode:'open'}).append(pane);
+        document.body.append(host);
+        const busy=[];
+        const panel=createDirectorDock({host,services,load,reopen:()=>panel.show(pane),
+            hide:()=>panel.leave(),onBusy:value=>busy.push(value),...opts});
+        return {host,pane,busy,show:()=>panel.show(pane),leave:panel.leave,dispose:()=>{panel.dispose();host.remove();}};
+    }
+    // All test state belongs to this isolated document.
+    t.after(()=>diagnostics.dispose());
+    return {ctx,events,answers,sent,calls,services,layers,build,dock};
+}
+
+test('只有砚台：继承旧记录与连接，切换聊天、切页和重新挂载均不重复初始化或请求',async t=>{
+    const f=fixture(t);
+    localStorage.setItem(key('demo-A'),JSON.stringify({direction:'旧版大纲',note:'原来的草稿',rounds:2,
+        messages:[{role:'assistant',text:'旧讨论'}],historySettings:{enabled:true,limit:30000}}));
+    const page=f.dock();
+    assert.deepEqual(directorStatus(),{source:'builtin',loaded:false,embedded:false,busy:false});
+    await page.show();
+    const {root}=f.layers[0];
+    assert.equal(document.getElementById('yd-story-director'),root);
+    assert.equal(root.parentElement,page.host);
+    assert.equal(root.slot,page.pane.querySelector('slot').name);
+    assert.equal(directorStatus().embedded,true);
+    assert.equal(field(root,'mode').value,'profile:fake');
+    assert.equal(field(root,'note').value,'原来的草稿');
+    assert.equal(field(root,'direction').value,'旧版大纲');
+    assert.equal(field(root,'historyEnabled').checked,true);
+    assert.match(field(root,'thread').textContent,/旧讨论/);
+    assert.equal(root.querySelectorAll('[data-tab]').length,3);
+    const initial=f.events.listenerCount('CHAT_CHANGED');
+    input(root,'note','修改后的草稿');
+    page.leave();
+    assert.equal(root.hidden,true);
+    assert.equal(root.parentElement,document.body);
+    for(let i=0;i<3;i++){await page.show();page.leave();}
+    await page.show();
+    assert.equal(f.layers.length,1);
+    assert.equal(f.events.listenerCount('CHAT_CHANGED'),initial);
+    assert.equal(field(root,'note').value,'修改后的草稿');
+    f.ctx.chatId='demo-B';
+    f.events.emit('CHAT_CHANGED');
+    assert.equal(field(root,'direction').value,'');
+    input(root,'direction','另一个聊天');
+    f.ctx.chatId='demo-A';
+    f.events.emit('CHAT_CHANGED');
+    assert.equal(field(root,'direction').value,'旧版大纲');
+    assert.equal(JSON.parse(localStorage.getItem(key('demo-B'))).direction,'另一个聊天');
+    const state=await f.services.diagnostics.execute('tt_status',{}, {source:'codex'});
+    assert.equal(state.director.embedded,true);
+    assert.doesNotMatch(JSON.stringify(state),/demo-A|作者|原来的草稿|旧讨论|旧版大纲|fake/);
+    assert.equal(f.calls.length+f.sent.length,0);
+    page.dispose();
+    assert.equal(f.events.listenerCount('CHAT_CHANGED'),initial-2);
+    assert.equal(document.getElementById('yd-story-director'),null);
+    assert.equal(document.getElementById('yd-director-live'),null);
+});
+
+test('内置讨论 → 计划预览 → 用户采用 → 本地预览 → 单轮，只有最后的明确操作才发送',async t=>{
+    const f=fixture(t),page=f.dock();
+    await page.show();
+    const {root}=f.layers[0];
+    input(root,'note','给我拟两轮。');
+    f.answers.push({action:'plan',reply:'请核对。',outline:'去旧桥找人',rounds:2,steps:[
+        {round:1,goal:'相遇',message:'他站在桥边。'},{round:2,goal:'交谈',message:'他问起旧事。'},
+    ]});
+    await trigger(root,'ask');
+    assert.equal(field(root,'proposal').open,true,field(root,'status').textContent);
+    assert.equal(JSON.parse(localStorage.getItem(key('demo-A'))).plan,null);
+    await trigger(root,'later');
+    page.leave();await page.show();
+    await trigger(root,'review');
+    await trigger(root,'accept');
+    assert.equal(field(root,'proposal').open,false);
+    assert.equal(field(root,'direction').value,'去旧桥找人');
+    assert.equal(field(root,'board').querySelectorAll('.yd-card').length,2);
+    assert.equal(f.calls.length,1);
+    f.answers.push({message:'他在旧桥边停步。'});
+    await trigger(root,'preview');
+    assert.equal(field(root,'draft').value,'他在旧桥边停步。',field(root,'status').textContent);
+    assert.equal(f.sent.length,0);
+    const textarea=document.getElementById('send_textarea');
+    textarea.value='已有主聊天草稿';
+    await trigger(root,'once');
+    assert.equal(f.sent.length,0);
+    assert.equal(textarea.value,'已有主聊天草稿');
+    textarea.value='';
+    await trigger(root,'once');
+    assert.deepEqual(f.sent,['他在旧桥边停步。']);
+    assert.equal(f.calls.length,2);
+    const saved=JSON.parse(localStorage.getItem(key('demo-A')));
+    assert.equal(saved.plan.done,1,field(root,'status').textContent);
+    assert.equal(saved.plan.pending,undefined);
+    assert.equal(saved.plan.steps[0].sent,f.sent[0]);
+    page.dispose();
+});
+
+function oldPlan(pending) {
+    const actor='作者',direction='在桥边谈一谈',requirements='',rounds=2;
+    const steps=[{goal:'先招手',message:'他挥手示意。'},{goal:'再开口',message:'他开口问好。'}];
+    const signature=JSON.stringify([actor,direction,requirements,rounds]);
+    localStorage.setItem(key('demo-A'),JSON.stringify({actor,direction,requirements,rounds,
+        plan:{steps,done:0,signature,pending},messages:[{role:'user',text:'私聊专用标记'}]}));
+}
+
+test('内置连跑：第二轮参考第一轮实际答复，不带导演私聊；完成后再按开始不重复发送',async t=>{
+    const f=fixture(t);
+    oldPlan();
+    const page=f.dock();
+    await page.show();
+    const {root}=f.layers[0];
+    f.answers.push({message:'她走到石桥旁。'},{message:'她轻声问好。'});
+    await trigger(root,'start');
+    assert.deepEqual(f.sent,['她走到石桥旁。','她轻声问好。'],field(root,'status').textContent);
+    assert.match(JSON.stringify(f.calls[1]),/角色答复 1/);
+    assert.doesNotMatch(JSON.stringify(f.calls),/私聊专用标记/);
+    assert.equal(JSON.parse(localStorage.getItem(key('demo-A'))).plan.done,2);
+    await trigger(root,'start');
+    assert.equal(f.sent.length,2);
+    assert.equal(f.calls.length,2);
+    page.dispose();
+});
+
+test('暂停已经发出的轮次：等角色回复后停止，重新载入时只保留剩余任务，明确续跑才继续',async t=>{
+    const f=fixture(t),entered=Promise.withResolvers(),idle=Promise.withResolvers();
+    f.services.tt.waitForGenerationIdle=async()=>{entered.resolve();await idle.promise;};
+    oldPlan();
+    const page=f.dock();
+    await page.show();
+    f.answers.push({message:'她挥了挥手。'},{message:'她轻声问了一句。'});
+    const pending=field(f.layers[0].root,'start').onclick();
+    t.after(()=>idle.resolve());
+    await Promise.race([entered.promise,pending.then(()=>assert.fail('没有发起首轮'))]);
+    page.leave();
+    await trigger(f.layers[0].mini,'pause');
+    idle.resolve();
+    await pending;
+    assert.equal(f.sent.length,1);
+    assert.equal(JSON.parse(localStorage.getItem(key('demo-A'))).plan.done,1);
+    page.dispose();
+    const next=f.dock();
+    await next.show();
+    const root=f.layers[1].root;
+    assert.match(field(root,'start').textContent,/续跑 1 轮/);
+    assert.equal(f.calls.length,1);
+    await trigger(root,'start');
+    assert.deepEqual(f.sent,['她挥了挥手。','她轻声问了一句。']);
+    assert.equal(JSON.parse(localStorage.getItem(key('demo-A'))).plan.done,2);
+    next.dispose();
+});
+
+test('接手独立版遗留待确认记录：重启不能重发，手动核对后只更新计划',async t=>{
+    const f=fixture(t);
+    oldPlan({line:'此前实发的内容。',count:1});
+    f.ctx.chat.push({is_user:true,mes:'此前实发的内容。'},{is_user:false,mes:'此前收到的回复。'});
+    const page=f.dock();
+    await page.show();
+    const {root}=f.layers[0];
+    assert.equal(field(root,'recovery').hidden,false);
+    await trigger(root,'once');
+    assert.match(field(root,'status').textContent,/待人工确认/);
+    await trigger(root,'reconcile');
+    const plan=JSON.parse(localStorage.getItem(key('demo-A'))).plan;
+    assert.equal(plan.done,1);
+    assert.equal(plan.pending,undefined);
+    assert.equal(plan.steps[0].manual,true);
+    assert.equal(plan.steps[0].reply,'此前收到的回复。');
+    assert.equal(f.calls.length+f.sent.length,0);
+    page.dispose();
+});
+
+test('切出工作台时保留暂停浮条，阻止调试桥并发发送，暂停后不会发出迟到的结果',async t=>{
+    const f=fixture(t),page=f.dock();
+    await page.show();
+    const {root,mini}=f.layers[0];
+    const wait=Promise.withResolvers(),entered=Promise.withResolvers();
+    f.answers.push(signal=>{entered.resolve(signal);return wait.promise;});
+    const pending=field(root,'once').onclick();
+    t.after(async()=>{wait.resolve({content:''});await pending;});
+    const signal=await entered.promise;
+    await tick();
+    assert.equal(directorStatus().busy,true);
+    assert.equal(page.busy.at(-1),true);
+    page.leave();
+    assert.equal(mini.hidden,false);
+    await assert.rejects(f.services.diagnostics.execute('tt_chat_send',{text:'并发消息'},{source:'codex',beforeCommit:async()=>{}}),
+        error=>error.code==='busy');
+    await trigger(mini,'show');
+    assert.equal(directorStatus().embedded,true);
+    assert.equal(mini.hidden,true);
+    page.leave();
+    await trigger(mini,'pause');
+    assert.equal(signal.aborted,true);
+    wait.resolve({content:JSON.stringify({message:'迟到的数据'})});
+    await pending;
+    await tick();
+    assert.equal(mini.hidden,true);
+    assert.equal(page.busy.at(-1),false);
+    assert.equal(f.sent.length,0);
+    assert.equal(f.calls.length,1);
+    page.dispose();
+});
+
+test('异步加载期间离开、反复点击、后来出现独立版：不抢页面、不启动第二个引擎',async t=>{
+    const f=fixture(t);
+    const wait=Promise.withResolvers();
+    const page=f.dock({load:()=>wait.promise});
+    const pending=page.show();
+    page.leave();
+    wait.resolve(f.build);
+    await pending;
+    assert.equal(f.layers.length,0);
+    const req=page.show(),req2=page.show();
+    const external=f.build({...f.services,reopen:()=>{},bridgeBusy:()=>false});
+    external.root.removeAttribute('data-tw-bundled');
+    field(external.mini,'show').onclick=external.open;
+    await Promise.all([req,req2]);
+    assert.equal(f.layers.length,1);
+    assert.equal(directorStatus().source,'standalone');
+    assert.equal(external.root.hidden,false);
+    assert.equal(external.root.parentElement,page.host);
+    page.dispose();
+    assert.equal(external.root.isConnected,true);
+    assert.equal(external.root.parentElement,document.body);
+    assert.equal(external.root.hasAttribute('slot'),false);
+    external.dispose();
+});
+
+test('独立版存在时复用原节点；真实导航切页、收起和销毁不破坏外部面板',async t=>{
+    const f=fixture(t);
+    const ext=f.build({...f.services,reopen:()=>{},bridgeBusy:()=>false});
+    ext.root.removeAttribute('data-tw-bundled');
+    ext.root.removeAttribute('data-tt-sensitive');
+    field(ext.mini,'show').onclick=ext.open;
+    input(ext.root,'note','保留独立版草稿');
+    const page=await mount(f.services);
+    await page.open();
+    const host=document.getElementById('tt-workbench'),shadow=host.shadowRoot;
+    const select=label=>shadow.querySelector('nav button[aria-label="'+label+'"]').onclick();
+    await select('故事导演');
+    assert.equal(document.querySelectorAll('#yd-story-director').length,1);
+    assert.equal(ext.root.parentElement,host);
+    assert.equal(field(ext.root,'note').value,'保留独立版草稿');
+    assert.equal(ext.root.dataset.ttSensitive,'true');
+    ext.root.querySelector('[data-tab=run]').click();
+    await select('助手');
+    assert.equal(ext.root.parentElement,document.body);
+    assert.equal(ext.root.hidden,true);
+    assert.equal(ext.root.getAttribute('data-tt-sensitive'),null);
+    await select('故事导演');
+    assert.equal(ext.root.querySelector('[data-page=run]').hidden,false);
+    page.hide();
+    assert.equal(ext.root.hidden,true);
+    assert.equal(ext.root.parentElement,document.body);
+    await page.open();
+    assert.equal(ext.root.hidden,false);
+    field(ext.root,'close').click();
+    await tick();
+    assert.equal(shadow.querySelector('.frame').hidden,true);
+    page.dispose();
+    assert.equal(ext.root.isConnected,true);
+    ext.open();
+    assert.equal(ext.root.hidden,false);
+    assert.equal(f.sent.length+f.calls.length,0);
+    ext.dispose();
+});
+
+test('未知或半加载的外部面板不会被顶替；空聊天不能发送',async t=>{
+    const f=fixture(t),page=f.dock();
+    const other=document.createElement('section');
+    other.id='yd-story-director';
+    document.body.append(other);
+    await assert.rejects(page.show(),/不兼容/);
+    assert.equal(other.parentElement,document.body);
+    assert.equal(f.layers.length,0);
+    other.remove();
+    f.ctx.chatId=null;
+    await page.show();
+    const {root}=f.layers[0];
+    await trigger(root,'once');
+    await trigger(root,'ask');
+    assert.match(field(root,'status').textContent,/单聊/);
+    assert.equal(f.sent.length+f.calls.length,0);
+    page.dispose();
+});

@@ -7,7 +7,7 @@ export function createController(host) {
     const types = host.types;
     for (const key of ['CHAT_CHANGED','CHAT_LOADED','MESSAGE_SENT','MESSAGE_RECEIVED',
         'MESSAGE_EDITED','MESSAGE_SWIPED','MESSAGE_DELETED','GENERATION_STARTED']) {
-        if (types[key]) host.events.on(types[key], refresh);
+        if (types[key]) host.listen(types[key], refresh);
     }
 
     function inspect() {
@@ -95,7 +95,7 @@ export function createController(host) {
         } catch {
             failed = true;
         } finally {
-            for (const [type, fn] of hooks) host.events.removeListener(type, fn);
+            for (const [type, fn] of hooks) (host.events.removeListener || host.events.off).call(host.events,type,fn);
             sending = false;
         }
         const end = inspect();

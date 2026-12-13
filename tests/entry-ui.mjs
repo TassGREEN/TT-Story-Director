@@ -1,0 +1,159 @@
+// Load the real extension entry, including its lazy UI and built-in director.
+// Only the four TT modules are stubbed. No user profile, real TT, or provider.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {EventEmitter} from 'node:events';
+import {readFile} from 'node:fs/promises';
+import {setTimeout as wait} from 'node:timers/promises';
+import {Window} from 'happy-dom';
+
+const base=new URL('../',import.meta.url);
+const manifest=JSON.parse(await readFile(new URL('manifest.json',base),'utf8'));
+const on='ttWorkbench:bridge:v1',mode='ttWorkbench:bridge:mode:v1';
+const imported=new Set();
+const modules=new Map([
+    ['/script.js','export const isGenerating=()=>false;'],
+    ['/scripts/extensions.js','export const extensionNames=[];'],
+    ['/scripts/openai.js','export function createGenerationParameters(){throw Error("unexpected generation");}'],
+    ['/scripts/world-info.js','export const selected_world_info=[];'],
+]);
+const hooks=registerHooks({resolve(id,ctx,next) {
+    if(!modules.has(id)) return next(id,ctx);
+    imported.add(id);
+    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(modules.get(id))};
+}});
+test.after(()=>hooks.deregister());
+
+let launchId=0;
+async function until(get) {
+    const signal=AbortSignal.timeout(4000);
+    for(;;) {
+        const value=get();
+        if(value) return value;
+        await wait(5,undefined,{signal});
+    }
+}
+async function launch(t,initial={}) {
+    const win=new Window({url:'https://tauri.localhost/',settings:{
+        disableCSSFileLoading:true,disableJavaScriptFileLoading:true,handleDisabledFileLoadingAsSuccess:true,
+    }});
+    const requests=[],tools=new Map(),events=new EventEmitter();
+    const fetch=async url=>{
+        const name=new URL(url).pathname.split('/').at(-1);
+        requests.push(name);
+        if(name==='runtime.link.json') return Response.json({});
+        throw Error('unexpected request');
+    };
+    const globals={window:win,document:win.document,localStorage:win.localStorage,
+        MutationObserver:win.MutationObserver,Event:win.Event,fetch};
+    const restore=Object.keys(globals).map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]);
+    for(const [name,value] of Object.entries(globals))
+        Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});
+    let disposed=false;
+    async function close() {
+        if(disposed) return;
+        disposed=true;
+        win.dispatchEvent(new win.Event('pagehide'));
+        await win.happyDOM.close();
+        for(const [name,old] of restore) {
+            if(old) Object.defineProperty(globalThis,name,old);
+            else delete globalThis[name];
+        }
+    }
+    t.after(close);
+    for(const [key,value] of Object.entries(initial)) win.localStorage.setItem(key,value);
+    document.body.innerHTML='<div id="extensionsMenu"></div><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea>';
+    const ctx={eventSource:events,eventTypes:{CHAT_CHANGED:'CHAT_CHANGED',CHAT_LOADED:'CHAT_LOADED'},
+        characterId:0,characters:[{avatar:'test.png'}],chatId:'room',chat:[]};
+    win.SillyTavern={getContext:()=>ctx};
+    win.__TAURITAVERN__={ready:Promise.resolve(),api:{agent:{tools:{register:({name},run)=>tools.set(name,run)}}}};
+    const status=()=>tools.get('tt_status')({},{target:{kind:'session'},signal:new AbortController().signal});
+    await import(new URL(manifest.js+'?test='+ ++launchId,base));
+    const entry=await until(()=>document.getElementById('tt-workbench-launch'));
+    assert.equal(entry.parentElement.id,'extensionsMenu');
+    assert(document.getElementById('tt-workbench-settings'));
+    assert.equal(document.getElementById('tt-workbench'),null);
+    assert.equal(document.getElementById('yd-story-director'),null);
+    entry.click();
+    const shadow=await until(()=>{
+        const root=document.getElementById('tt-workbench')?.shadowRoot;
+        return root?.querySelector('nav button') && root;
+    });
+    const go=name=>shadow.querySelector('nav button[aria-label="'+name+'"]').onclick();
+    return {status,go,shadow,requests,close,events};
+}
+
+test('安装包入口：没有独立导演与原生助手模型，仍可从魔杖打开内置版并保留草稿',async t=>{
+    assert.match(await readFile(new URL(manifest.css,base),'utf8'),/#tt-workbench > #yd-story-director/);
+    const page=await launch(t);
+    const before=await page.status();
+    assert.equal(before.version,manifest.version);
+    assert.equal(before.bridgeMode,'off');
+    assert.equal(before.director.loaded,false);
+    assert.equal(imported.has('/scripts/openai.js'),false);
+    await page.go('故事导演');
+    const panel=document.getElementById('yd-story-director');
+    assert(panel,'missing director');
+    assert.equal(panel.dataset.twBundled,'true');
+    assert.equal(panel.hidden,false);
+    assert.deepEqual([...panel.querySelectorAll('[data-tab]')].map(b=>b.textContent),['商量剧情','编排与代写','连接与预设']);
+    assert.deepEqual((await page.status()).director,{source:'builtin',loaded:true,embedded:true,busy:false});
+    assert.deepEqual(imported,new Set(modules.keys()));
+    panel.querySelector('[data-tab=talk]').click();
+    const note=panel.querySelector('[data-d=note]');
+    note.value='虚拟草稿';note.dispatchEvent(new Event('input',{bubbles:true}));
+    await page.go('诊断');
+    assert.equal((await page.status()).director.embedded,false);
+    await page.go('故事导演');
+    assert.equal(document.getElementById('yd-story-director'),panel);
+    assert.equal(note.value,'虚拟草稿');
+    assert.deepEqual(page.requests,[]);
+    await page.close();
+    assert.equal(page.events.listenerCount('CHAT_CHANGED'),0);
+});
+
+test('升级与冷启动：保留原档位，切回只读也会保存，关闭后重启不联网；弹窗不能用脚本确认',async t=>{
+    const first=await launch(t,{[on]:'on',[mode]:'full'});
+    await first.go('调试桥');
+    assert.equal(localStorage.getItem(mode),'full');
+    assert.equal(first.shadow.querySelectorAll('.capability').length,16);
+    assert(first.requests.length && first.requests.every(name=>name==='runtime.link.json'));
+    const saved={[on]:localStorage.getItem(on),[mode]:localStorage.getItem(mode)};
+    await first.close();
+    const second=await launch(t,saved);
+    assert.equal((await second.status()).bridgeMode,'full');
+    assert.equal((await second.status()).rememberedMode,'full');
+    assert(second.requests.every(name=>name==='runtime.link.json'));
+    await second.go('调试桥');
+    const click=label=>second.shadow.querySelector('button[aria-label="'+label+'"]').onclick();
+    await click('只读');
+    assert.equal(localStorage.getItem(mode),'read');
+    assert.equal(second.shadow.querySelectorAll('.capability').length,7);
+    const switching=click('调试');
+    const dialog=second.shadow.querySelector('dialog');
+    assert(dialog.open);
+    assert.match(dialog.textContent,/确认并记住/);
+    dialog.querySelector('.danger').click();
+    assert(dialog.open);
+    dialog.querySelector('.actions button').click();
+    await switching;
+    assert.equal(localStorage.getItem(mode),'read');
+    await click('关闭调试桥');
+    assert.equal(localStorage.getItem(on),null);
+    assert.equal(localStorage.getItem(mode),'read');
+    assert.equal((await second.status()).bridgeMode,'off');
+    await second.close();
+    const third=await launch(t,{[mode]:'full'});
+    await third.go('调试桥');
+    assert.equal((await third.status()).bridgeMode,'off');
+    assert.deepEqual(third.requests,[]);
+    assert.match(third.shadow.querySelector('.pane').textContent,/下次手动开启时使用「完整控制」/);
+    const open=third.shadow.querySelector('button[aria-label="开启本机调试桥"]').onclick();
+    const confirm=third.shadow.querySelector('dialog');
+    assert.match(confirm.textContent,/以「完整控制」开启/);
+    confirm.querySelector('.actions button').click();
+    await open;
+    assert.equal((await third.status()).bridgeMode,'off');
+    assert.equal(localStorage.getItem(on),null);
+});

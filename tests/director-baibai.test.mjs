@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeHistorySettings, readBaiBai, historySummary } from '../baibai.js';
-import { makeMessages } from '../prompt.js';
-import { createController } from '../controller.js';
+import { normalizeHistorySettings, readBaiBai, historySummary } from '../director/baibai.js';
+import { makeMessages } from '../director/prompt.js';
+import { createController } from '../director/controller.js';
 
 const on={enabled:true};
 const ctx={getCurrentChatId:()=>'A',name2:'旅人',characterId:0,characters:[{avatar:'fixture.png'}],chat:[

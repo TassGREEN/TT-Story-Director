@@ -73,17 +73,6 @@ const html = `
   <div data-d="board" class="yd-board" hidden></div>
 </main>
 <main class="yd-page" data-page="setup" hidden>
-  <details class="yd-outline">
-    <summary class="yd-update-title">插件更新 · <span data-d="loadedVersion"></span> <span data-d="updateVersion" class="yd-update-version" data-state="idle" aria-live="polite">未检查</span></summary>
-    <div class="yd-stack">
-      <small data-d="updateInfo" class="yd-update-info" role="status" aria-live="polite">当前显示的是已加载版本。检查更新可查看远端版本号。</small>
-      <div class="yd-row yd-wrap">
-        <button data-d="checkUpdate" data-work>检查更新</button>
-        <button data-d="pullUpdate" data-work class="yd-action">直接拉取更新</button>
-        <button data-d="reloadUpdate" data-work hidden>刷新页面</button>
-      </div>
-    </div>
-  </details>
   <label>导演连接<select data-d="mode"></select></label>
   <div data-d="custom" class="yd-stack">
     <label>API 地址<input data-d="url" type="url" spellcheck="false" placeholder="https://example.com/v1"></label>
@@ -199,15 +188,17 @@ const html = `
 export function mountPanel() {
     const root = document.createElement('section');
     root.id = 'yd-story-director';
+    root.dataset.twBundled='true';
+    root.dataset.ttSensitive='true';
     root.hidden = true;
     root.setAttribute('role','region');
     root.setAttribute('aria-label','故事导演');
     root.innerHTML = html;
     const mini = document.createElement('div');
     mini.id = 'yd-director-live';
+    mini.dataset.twBundled='true';
     mini.hidden = true;
     mini.innerHTML = '<button data-d="show" title="打开故事导演"></button><button data-d="pause" class="yd-stop">暂停</button>';
-    document.body.append(root, mini);
 
     const el = Object.fromEntries([root,mini].flatMap(node => Array.from(node.querySelectorAll('[data-d]')).map(c=>[c.dataset.d,c])));
     function tab(value) {
@@ -223,24 +214,5 @@ export function mountPanel() {
         if (e.key === 'Escape') { e.preventDefault(); if (el.proposal.open) el.later.click(); else hide(); }
     });
     root.addEventListener('keyup', e=>e.stopPropagation());
-    const menu = document.createElement('div');
-    menu.className = 'list-group-item flex-container flexGap5 interactable';
-    menu.innerHTML = '<i class="fa-solid fa-clapperboard fa-fw" aria-hidden="true"></i><span>故事导演</span>';
-    menu.tabIndex=0; menu.setAttribute('role','button');
-    menu.onkeydown = e=>{ if (e.key==='Enter'||e.key===' ') { e.preventDefault(); menu.click(); } };
-    const settings = document.createElement('button');
-    settings.type='button'; settings.className='menu_button menu_button_icon'; settings.textContent='打开故事导演';
-    function addEntry() {
-        const m = document.getElementById('extensionsMenu');
-        const s = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-        if (m && !menu.isConnected) m.prepend(menu);
-        if (s && !settings.isConnected) s.prepend(settings);
-        return Boolean(m && s);
-    }
-    if (!addEntry()) {
-        const watcher = new MutationObserver(()=>{ if(addEntry()) watcher.disconnect(); });
-        watcher.observe(document.body,{subtree:true,childList:true});
-        setTimeout(()=>watcher.disconnect(),30000);
-    }
-    return { root, mini, el, menu, settings, tab };
+    return { root, mini, el, tab, hide };
 }

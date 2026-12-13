@@ -1,11 +1,11 @@
 {
-  "display_name": "故事导演 · 长线编排与代写",
-  "version": "1.6.0",
+  "display_name": "砚台 · TT 工作台",
+  "description": "内置故事导演、应用内助手、会话分支、扩展管理、运行诊断和本机 Codex 调试桥。",
+  "version": "2.0.0",
   "author": "砚初",
-  "description": "私聊商定大纲、轮数和候选，弹窗确认后可按计划动态代写。可选用柏宝书历史摘要、全局世界书和酒馆预设。",
-  "loading_order": 194,
+  "loading_order": 218,
   "requires": [],
   "optional": [],
   "js": "index.js",
-  "css": "style.css"
+  "css": "director/style.css"
 }

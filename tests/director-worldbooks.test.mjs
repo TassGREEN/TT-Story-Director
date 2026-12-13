@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from '../worldbooks.js';
-import { makeMessages } from '../prompt.js';
+import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from '../director/worldbooks.js';
+import { makeMessages } from '../director/prompt.js';
 
 const data={
     A:{entries:{0:{uid:0,comment:'常驻',constant:true,content:'设定 A'},1:{comment:'关键词',key:['桥'],content:'{{user}} 原始设定'},2:{disable:true,content:'禁止读取'},3:{content:'  '}}},
