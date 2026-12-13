@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkedTool, registerTools } from '../catalog.js';
+import { CHECK_TOOL, FIX_TOOL, checkedTool, registerTools, toolId } from '../catalog.js';
 import { allowed, saveTools, updateProfile } from '../profile.js';
 
 const status='extension/third-party/TT-Workbench:tt_status';
@@ -50,6 +50,37 @@ test('原生工具仅注册给 Session；拒绝聊天和已取消调用，传递
     assert.equal(calls.length,0);
     assert.deepEqual(await callback({},context),{done:true});
     assert.deepEqual(calls,[{name:'tt_status',args:{},meta:{signal,target,runId:'r1',source:'agent'}}]);
+});
+
+test('Session 工具参数都声明单一类型；按楼工具用字符串，避免兼容网关在对话开始前拒收整组工具',async()=>{
+    const {callbacks}=await registrations();
+    for(const {definition} of callbacks.values()) {
+        for(const [field,schema] of Object.entries(definition.inputSchema.properties)) {
+            const where=definition.name+'.'+field;
+            assert.equal(typeof schema.type,'string',where);
+            for(const keyword of ['anyOf','oneOf','allOf']) assert(!Object.hasOwn(schema,keyword),where);
+        }
+    }
+    for(const name of [CHECK_TOOL,FIX_TOOL]) {
+        const {inputSchema}=callbacks.get(toolId(name)).definition;
+        assert.equal(inputSchema.properties.floors.type,'string');
+        assert.equal(inputSchema.required.includes('floors'),name===CHECK_TOOL);
+    }
+});
+
+test('两种按楼工具保留旧整数楼号边界，不强制转换其他参数或放宽校正操作',()=>{
+    for(const name of [CHECK_TOOL,FIX_TOOL]) {
+        const check=args=>checkedTool(name,args,true,true);
+        for(const floors of [0,37,99999999,'0','37','37,39','37-43','latest','last:3']) {
+            const args=Object.freeze({floors});
+            assert.equal(check(args).name,name);
+        }
+        for(const floors of [-1,100000000,3.5,NaN,Infinity,null,[],[37],true,'',' '.repeat(4),'2'.repeat(101)])
+            assert.throws(()=>check({floors}));
+    }
+    assert.throws(()=>checkedTool(FIX_TOOL,{floors:'2',reference:'1'},true,true));
+    assert.throws(()=>checkedTool(FIX_TOOL,{action:'undo',floors:0},true,true));
+    assert.throws(()=>checkedTool('tt_inspect',{id:37},true,true));
 });
 
 test('个别工具注册失败仍可保存可用项目；拒绝越权追加其他 ID 或未注册工具',async()=>{

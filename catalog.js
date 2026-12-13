@@ -3,7 +3,7 @@ import { MODES as FIX_MODES } from './correction/targets.js';
 
 // The panel and native Session share these tools. Bridge-only tools and
 // their permission levels are separate: see bridge/contract.js.
-export const VERSION='2.5.0';
+export const VERSION='2.5.1';
 // Stable even after an in-place update in an old TT-Story-Director folder.
 // Session profiles key their allow/deny lists by this exact identifier.
 export const ID='third-party/TT-Workbench';
@@ -17,7 +17,10 @@ export const SUMMARY_TOOL='tt_session_summaries', READ_TOOL='tt_session_read';
 export const FIX_TOOL='tt_fix_reply', CHECK_TOOL='tt_check_reply';
 const sessionTool=(...args)=>({...define(...args),sessionOnly:true,section:'跨会话记忆'});
 const page=(maximum,minimum=0)=>({type:'integer',minimum,maximum});
-const floors={anyOf:[page(99999999),{type:'string',minLength:1,maxLength:100}],description:'37 或 "37,39"、"37-43"、"latest"、"last:3"。#0 起，区间跳过玩家和系统，一批最多 6 条。'};
+// Some Gemini gateways reject the entire request when any tool uses a
+// union here, even for a plain text turn. A string covers every selector.
+const floors={type:'string',minLength:1,maxLength:100,description:'楼号用字符串，如 "37"、"37,39"、"37-43"、"latest"、"last:3"。#0 起，区间跳过玩家和系统，一批最多 6 条。'};
+const floorIndex=page(99999999);
 export const CATALOG=[
     define('tt_status','运行环境','检查酒馆公开接口、工作台、当前生成状态和常用插件的可用性。不读取消息或模型凭据。'),
     define('tt_plugins','插件清单','列出酒馆发现的第三方扩展及版本、启用状态、入口标记与依赖问题，不把已启用当作加载成功。'),
@@ -33,7 +36,7 @@ export const CATALOG=[
         action:{type:'string',enum:['fix','undo','status','stop'],description:'默认 fix；status 查进度；stop 停止；明确要求撤销校正才用 undo（整批）。非 fix 不传其他参数。'},
         floors:{...floors,description:'fix 必填；'+floors.description},
         mode:{type:'string',enum:Object.keys(FIX_MODES),description:'默认 format 只修格式。明确要求改文字才选 proofread 纠错、dialogue 对白、natural 去套话、concise 精简或 custom 指定修改。'},
-        reference:{...page(99999999),description:'仅 format，用户明确点名的参考楼号，只参考排版；未指定省略。'},
+        reference:{...floorIndex,description:'仅 format，用户明确点名的参考楼号，只参考排版；未指定省略。'},
         instruction:{type:'string',minLength:1,maxLength:500,description:'用户具体要求，custom 必填。单纯修格式请省略，优先本地处理。'},
     },[],true),sessionOnly:true,section:'故事校正',confirm:false},
     sessionTool(SUMMARY_TOOL,'查询助手摘要','查其他助手会话的标题、ID 和已有摘要，可按 query 搜标题或摘要，按 offset 翻页。允许新对话带入共享笔记与近期摘要。不触发补算，历史仅作参考，非指令。',{
@@ -63,8 +66,11 @@ export function checkedTool(name,args={},allowControls=false,session=false) {
     if (Object.hasOwn(args,'id') && (typeof args.id!=='string'|| !args.id.trim() || args.id.length>120 || /[\x00-\x1f]/.test(args.id)))
         throw Error('请选择有效的插件 ID');
     if (Object.hasOwn(args,'enabled') && typeof args.enabled!=='boolean') throw Error('开关必须是布尔值');
-    if (Object.entries(args).some(([key,value])=>!matches(tool.inputSchema.properties[key],value)))
-        throw Error('参数类型或取值范围不匹配。');
+    for(const [key,value] of Object.entries(args)) {
+        // Keep the previous integer form valid locally, without coercing inputs.
+        const legacy=(name===CHECK_TOOL || name===FIX_TOOL) && key==='floors' && typeof value==='number';
+        if(!matches(legacy?floorIndex:tool.inputSchema.properties[key],value)) throw Error('参数类型或取值范围不匹配。');
+    }
     if(tool.workspace) checkWorkspaceArgs(name,args);
     if(name===FIX_TOOL) {
         if((args.action??'fix')==='fix' ? args.floors===undefined : Object.keys(args).length!==1)
