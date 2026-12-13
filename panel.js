@@ -15,17 +15,6 @@ const html = `
     <button data-d="review" data-work>查看待定方案</button>
     <small>未采用，仍可接着改。</small>
   </div>
-  <section data-d="active" class="yd-active" hidden>
-    <details data-d="activeDetails">
-      <summary data-d="activeLabel"></summary>
-      <div data-d="activeBody" class="yd-preview"></div>
-    </details>
-    <div data-d="quickRun" class="yd-row yd-wrap" hidden>
-      <button data-d="quickOnce" data-work>只跑 1 轮</button>
-      <button data-d="quickStart" data-work>按计划连跑</button>
-    </div>
-    <small data-d="talkHint" hidden></small>
-  </section>
   <label class="yd-sr" for="yd-note">给导演的消息</label>
   <textarea id="yd-note" data-d="note" rows="3" placeholder="例：用六轮写完这段，最后才拿出信。直接帮我排好每轮候选。"></textarea>
   <div class="yd-row">

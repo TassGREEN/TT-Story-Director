@@ -6,7 +6,7 @@ import { putKey, forgetKey } from './vault.js';
 import { makeMessages, parseOutput } from './prompt.js';
 import { brief, pendingContext, discussContext, propose } from './dialogue.js';
 import { arrange, batchSize, checkPlan, excerpt, signature, turnContext } from './outline.js';
-import { presetEditor, renderSteps, showOffer, showSummary } from './views.js';
+import { presetEditor, renderSteps, showOffer } from './views.js';
 import { chatKey, createReader, play, nextLine, previewKey } from './run.js';
 import { resolvePending, deleteRound } from './plan-actions.js';
 import { normalizeWorldSettings, mountedNames, readGlobalWorldbooks } from './worldbooks.js';
@@ -112,16 +112,6 @@ export function boot(host, buildParams, updater) {
         el.start.textContent=plan?'按计划连跑':'直接连跑';
         if (plan && plan.done && !finished) el.start.textContent='续跑 '+(plan.steps.length-plan.done)+' 轮';
         el.talkOffer.hidden=!offer;
-        el.active.hidden=!(plan || agreedRounds || el.direction.value.trim() || el.requirements.value.trim());
-        const ready=plan && !changed && !finished && !plan.pending;
-        el.activeLabel.textContent=plan && !changed?'当前计划 · '+plan.done+' / '+plan.steps.length+' 轮'
-            :'当前大纲 · '+(agreedRounds?agreedRounds+' 轮':'轮数待定');
-        el.quickRun.hidden=!ready || Boolean(offer) || Boolean(el.draft.value.trim());
-        el.quickStart.textContent=plan?.done?'续跑 '+(plan.steps.length-plan.done)+' 轮':'开始连跑';
-        el.talkHint.textContent=el.notice.textContent || (ready?'':'可直接说“按这个排好候选”。');
-        if (el.draft.value.trim() && ready) el.talkHint.textContent='下一条按现有实发稿发送，请先到「编排与代写」核对。';
-        el.talkHint.hidden=!el.talkHint.textContent;
-        if (el.activeDetails.open) showSummary(el.activeBody,spec(),changed?null:plan);
         el.runInfo.textContent=plan?'每轮根据大纲、候选和最新回复调整实发内容。暂停后可编辑或删除未完成轮次，后续轮次自动前移。'
             :'未分轮时直接按大纲代写。每轮发一条，等角色回完再继续。';
     }
@@ -172,7 +162,7 @@ export function boot(host, buildParams, updater) {
         if (!messages.length) {
             const empty=document.createElement('div');
             empty.className='yd-empty';
-            empty.textContent='和导演私下聊大纲、轮数和台词。说“就这样排吧”，就能预览整段候选。采用后由你点开始。';
+            empty.textContent='和导演私下聊大纲、轮数和台词。说“就这样排吧”，就能预览整段候选。采用后到「编排与代写」开始。';
             content.append(empty);
         }
         for (const turn of messages) {
@@ -237,7 +227,6 @@ export function boot(host, buildParams, updater) {
         worldSettings=normalizeWorldSettings(data.worldSettings);
         renderWorldSettings();
         el.worldReadInfo.textContent='';
-        el.activeDetails.open=false;
         resetUntil=0;
         el.outline.open=!plan;
         el.manual.open=Boolean(el.draft.value.trim());
@@ -523,9 +512,6 @@ export function boot(host, buildParams, updater) {
         catch(e) {updateInfo(e.message,true);}
     };
 
-    el.activeDetails.ontoggle=()=>{
-        if (el.activeDetails.open) refreshPlan();
-    };
     function decision(label) {
         const msg=messages.findLast(m=>m.role==='assistant' && m.decision==='待确认');
         if (msg) msg.decision=label;
@@ -638,7 +624,7 @@ export function boot(host, buildParams, updater) {
             el.proposal.close();
             el.outline.open=!item.plan;
             resetUntil=0;renderThread();drawPlan();tab('talk');
-            info(item.plan?'计划已采用，尚未发送。可继续聊或点下方开始。':'设定已采用。可以继续聊，或说“按这个排好每轮候选”。');
+            info(item.plan?'计划已采用，尚未发送。可继续聊，或到「编排与代写」开始。':'设定已采用。可以继续聊，或说“按这个排好每轮候选”。');
             el.note.focus();
         } catch(e) {
             el.proposal.close();
@@ -824,8 +810,6 @@ export function boot(host, buildParams, updater) {
     }
     el.start.onclick=()=>start(false);
     el.once.onclick=()=>start(true);
-    el.quickOnce.onclick=()=>{if (plan && !offer && !el.quickRun.hidden) return start(true);};
-    el.quickStart.onclick=()=>{if (plan && !offer && !el.quickRun.hidden) return start(false);};
 
     for (const k of ['CHAT_CHANGED','CHAT_LOADED']) {
         if (host.types[k]) host.events.on(host.types[k],()=>{
