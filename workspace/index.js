@@ -10,10 +10,11 @@ function optional(read) {
 
 // Availability is per feature. An absent preset manager must not disable
 // the bookshelf. Never include a card, title, prompt or raw host error here.
-async function overview({context,host,loadWorld,loadPower,getTools,connections,restartReady}) {
-    const [world,power,registration,summary,ready]=await Promise.all([
+async function overview({context,host,loadWorld,loadPower,getTools,connections,restartReady,memoryCapabilities}) {
+    const [world,power,registration,summary,ready,access]=await Promise.all([
         loadWorld().catch(()=>null),loadPower().catch(()=>null),getTools?.(),
         connections?.summary().catch(()=>null),restartReady?.().catch(()=>null),
+        memoryCapabilities?.().catch(()=>null),
     ]);
     const ctx=context();
     const cards=optional(()=>characterCounts(ctx));
@@ -25,6 +26,7 @@ async function overview({context,host,loadWorld,loadPower,getTools,connections,r
     return {
         connection:summary?{...summary,shared,directorReady:shared && summary.directorReady}:null,
         ...(restartReady?{restartReady:ready}:{}),
+        ...(memoryCapabilities?{assistantAccess:access}:{}),
         counts:{characters:cards?.characters??null,favorites:cards?.favorites??null,
             presets:optional(()=>presets(ctx).length),worldbooks:books?.worldbooks??null,
             globalWorldbooks:books?.globalWorldbooks??null,themes:themeCount},

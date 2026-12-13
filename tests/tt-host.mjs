@@ -11,6 +11,132 @@ const {createBrowserRuntime,captureBrowserErrors}=await import(pathToFileURL(res
 const {HOSTS}=await import(pathToFileURL(resolve(source,'tests/helpers/host-identity.mjs')));
 const json=(obj)=>JSON.parse(JSON.stringify(obj));
 
+// Exercise the actual native drawer, not a synthetic replacement. The Web
+// Host routes all changes to its own throwaway backend on both platforms.
+async function checkDrawer(w,load,path,ctx,getModule) {
+    const {apiDock,nativeSettingsAvailable}=(await load(path('native-api.js'))).namespace;
+    const doc=w.document;
+    const el=id=>doc.getElementById(id);
+    const panel=el('rm_api_block'),parent=panel.parentElement,next=panel.nextSibling;
+    const source=el('chat_completion_source'),url=el('custom_api_url_text');
+    const model=el('custom_model_id'),key=el('api_key_custom'),profiles=el('connection_profiles');
+    assert(profiles && panel.contains(profiles) && el('create_connection_profile'));
+    assert.equal(source.value,'custom');
+    assert(url && model && key && panel.querySelector('.manage-api-keys[data-key="api_key_custom"]'));
+    const {oai_settings}=getModule('scripts/openai.js').namespace;
+    const host=doc.createElement('div');
+    host.id='tt-workbench';
+    doc.body.append(host);
+    const root=host.attachShadow({mode:'open'}),slot=doc.createElement('slot');
+    root.append(slot);
+    const dock=apiDock(slot,doc.createElement('p'),()=>assert.fail('unexpected drawer toggle'));
+    const {getTopLevelDrawerPanel}=(await load('scripts/drawers.js')).namespace;
+    const toggle=parent.querySelector('.drawer-toggle');
+    assert(getTopLevelDrawerPanel(toggle)===panel);
+    const before={url:url.value,model:model.value};
+    function input(field,value) {
+        field.value=value;
+        field.dispatchEvent(new w.Event('input',{bubbles:true,composed:true}));
+    }
+    try {
+        dock.mount();
+        assert(panel.parentNode===host && nativeSettingsAvailable());
+        assert(el('connection_profiles')===profiles && el('main_api').value==='openai');
+        assert.equal(doc.querySelectorAll('#rm_api_block').length,1);
+        assert(getTopLevelDrawerPanel(toggle)===panel);
+        input(url,'https://isolated.invalid/v1');
+        input(model,'fixture-test-model');
+        assert.equal(oai_settings.custom_url,'https://isolated.invalid/v1');
+        assert.equal(oai_settings.custom_model,'fixture-test-model');
+        input(url,before.url);
+        input(model,before.model);
+        // happy-dom 20.11.6 points optgroup.parentNode at the select's raw
+        // target instead of its Proxy after *any* ancestor move. Reconnect
+        // those same groups for jQuery :selected. No browser-side workaround.
+        if(source.firstElementChild.parentNode!==source) source.append(...source.children);
+        assert(source.contains(source.options[0]));
+        w.jQuery(source).val('deepseek').trigger('change');
+        assert.equal(oai_settings.chat_completion_source,'deepseek');
+        assert(el('api_key_deepseek') && el('main_api') && el('connection_profiles')===profiles);
+        w.jQuery(source).val('custom').trigger('change');
+        assert.equal(oai_settings.chat_completion_source,'custom');
+        assert(el('custom_api_url_text')===url && el('api_key_custom')===key && el('custom_model_id')===model);
+        assert.equal(ctx().chatCompletionSettings.custom_model,before.model);
+    } finally {dock.release();host.remove();}
+    assert(panel.parentNode===parent && panel.nextSibling===next && !panel.hasAttribute('slot'));
+    assert(getTopLevelDrawerPanel(toggle)===panel && el('connection_profiles')===profiles);
+}
+
+// Fake only the storage IPC. TT still encodes/decodes UTF-8, handles byte
+// framing, and opens/closes streams through its production implementation.
+async function checkMemory({load,w,path,api,sessions,shared,generated,profile}) {
+    const {createSessionMemory}=(await load(path('memory/index.js'))).namespace;
+    const {installExtensionStoreApi}=(await load('tauri/main/api/extension-store.js')).namespace;
+    const {SUMMARY_TOOL,READ_TOOL,toolId}=(await load(path('catalog.js'))).namespace;
+    const files=new Map(),reads=new Map(),writes=new Map();
+    let serial=0;
+    const invoke=async(command,args,options)=>{
+        const id=++serial;
+        switch(command) {
+            case 'list_extension_store_keys':return [...files.keys()].filter(key=>key.endsWith('.md'));
+            case 'begin_extension_store_commit':
+                assert.equal(args.namespace,'tt-workbench');
+                assert.equal(args.table,'assistant');
+                writes.set(String(id),{key:args.key,parts:[]});
+                return {sessionId:String(id),maxFrameBytes:64};
+            case 'append_extension_store_commit_chunk': {
+                const record=writes.get(options.headers['session-id']);
+                const frame=options.headers['chunk-encoding']==='base64'?Buffer.from(args.data,'base64'):Buffer.from(args);
+                record.parts.push(frame);
+                return Number(options.headers.offset)+frame.length;
+            }
+            case 'finish_extension_store_commit': {
+                const record=writes.get(args.sessionId);
+                const bytes=Buffer.concat(record.parts);
+                assert.equal(bytes.length,args.expectedSize);
+                files.set(record.key,bytes);
+                writes.delete(args.sessionId);
+                return;
+            }
+            case 'open_extension_store_entry':
+                if(!files.has(args.key)) return null;
+                reads.set(id,[new w.Uint8Array(files.get(args.key)),new w.Uint8Array()]);
+                return {readerId:id,mimeType:'text/plain'};
+            case 'read_bytes':return reads.get(args.rid).shift();
+            case 'plugin:resources|close':reads.delete(args.rid);return;
+            default:assert.fail('unexpected extension IPC '+command);
+        }
+    };
+    const old=api.extension?.store;
+    installExtensionStoreApi({safeInvoke:invoke,invokeTransport:invoke});
+    const memory=createSessionMemory({api:{extension:api.extension,agent:{sessions}},connections:shared});
+    const granted=[toolId(SUMMARY_TOOL),toolId(READ_TOOL)];
+    profile.tools.allow.push(...granted);
+    try {
+        await memory.automatic(true);
+        await memory.saveNotes('','- 合成测试环境');
+        assert.match(await memory.firstTurn(),/合成测试环境/);
+        assert.equal(generated.length,1);
+        assert(await memory.summarize('sample_session','sample_run'));
+        assert.equal(generated.length,2);
+        const payload=generated[1].payload;
+        assert.equal(payload.type,'quiet');
+        assert.equal(payload.model,'fixture-model');
+        assert.equal(payload.secret_id,'fixture-ref');
+        assert.match(payload.messages[1].content,/本次新问题/);
+        assert.doesNotMatch(JSON.stringify(payload),/synthetic director|合成测试环境|Review lore/);
+        assert.match(files.get('memory.md').toString(),/合成测试环境[\s\S]*A replayed reply/);
+        assert.match(await memory.firstTurn(),/A replayed reply/);
+        assert.equal(await memory.summarize('sample_session','sample_run'),false);
+        assert.equal(generated.length,2);
+        assert.equal(reads.size+writes.size,0);
+    } finally {
+        profile.tools.allow.splice(-2);
+        api.extension.store=old;
+        memory.dispose();
+    }
+}
+
 for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identity.platform,async()=>{
     const {window:w,load,fixture,startHost,getModule}=await createBrowserRuntime({identity});
     const {errors,failed}=captureBrowserErrors(w);
@@ -61,6 +187,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         const ctx=()=>w.SillyTavern.getContext();
         const log=[],callbacks=new Map();
         const path=file=>fileURLToPath(new URL('../'+file,import.meta.url));
+        await checkDrawer(w,load,path,ctx,getModule);
         const {createDiagnostics}=(await load(path('diagnostics.js'))).namespace;
         const {registerTools}=(await load(path('catalog.js'))).namespace;
         // happy-dom 20.11.x doesn't refresh selectedIndex for a multi-select on option.selected.
@@ -90,7 +217,7 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
             return json(result);
         };
         const info=await run('tt_workspace');
-        assert.deepEqual(info.session,{registered:17,failed:[]});
+        assert.deepEqual(info.session,{registered:19,failed:[]});
         assert.deepEqual(info.capabilities,{openCharacter:true,selectPreset:true,setWorldbook:true,setTheme:true});
         assert.equal(info.counts.characters,2);
         assert.equal(info.counts.themes,2);
@@ -157,11 +284,22 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
         const initial={id:'in-app-assistant',model:{mode:'connectionRef',connectionRef:'old',modelId:'before'},
             preset:{mode:'ref',ref:{name:'Agent'}},tools:{allow:['other'],deny:[]},instructions:{agentSystemPrompt:'agent-only'}};
         let profile=json(initial),connection;
+        const session={id:'sample_session',title:'隔离测试',createdAt:new Date().toISOString()};
+        const history=['本次新问题','新的回答'.repeat(1050)].map((text,i)=>({
+            seq:i+1,runId:'sample_run',createdAt:new Date(Date.now()+60000).toISOString(),
+            message:{role:i?'assistant':'user',parts:[{type:'text',text}]},
+        }));
         const writes=[];
         const safeInvoke=async(command,{dto}={})=>{
             switch(command) {
                 case 'load_agent_session_profile': return {profile:json(profile)};
-                case 'list_agent_sessions': return {sessions:[],activeRuns:[]};
+                case 'list_agent_sessions': return {sessions:[session],activeRuns:[]};
+                case 'read_agent_session': {
+                    assert.equal(dto.sessionId,session.id);
+                    const page=history.filter(x=>x.seq<(dto.beforeSeq??Infinity));
+                    return {session,messages:page.slice(-dto.limit),lastSeq:history.length,
+                        nextBeforeSeq:page.length>dto.limit?page.at(-dto.limit).seq:null,activeRun:null};
+                }
                 case 'load_llm_connection': return {connection:connection?.id===dto.connectionId?json(connection):null};
                 case 'save_llm_connection': writes.push('connection');connection=json(dto.connection);return {};
                 case 'save_agent_session_profile': writes.push('profile');profile=json(dto.profile);return {};
@@ -192,9 +330,10 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
                 chat_completion_source:'custom',model:'fixture-model',custom_api_format:'openai_responses',
                 custom_url:'https://replay.invalid/v1',secret_id:'fixture-ref',custom_openai_responses_websocket:true,
             }}]);
+            await checkMemory({load,w,path,api,sessions,shared,generated,profile});
             manager.modelTargets=[];
             await assert.rejects(send({messages,tokens:256}),/目标已不存在/);
-            assert.equal(generated.length,1);
+            assert.equal(generated.length,2);
             assert.deepEqual(writes,['connection','profile']);
             const {proxies}=getModule('scripts/openai.js').namespace;
             proxies.push({name:'Fixture route',url:'https://proxy.invalid',password:'fake-password'});
@@ -205,12 +344,12 @@ for (const identity of [HOSTS.windows,HOSTS.android]) test('TT Web Host '+identi
             await proxied.apply(0);
             const runProxy=await shared.begin(new w.AbortController().signal);
             await runProxy({messages,tokens:512,defaults:true});
-            assert.deepEqual(generated[1].payload,{type:'quiet',stream:false,n:1,messages,max_tokens:512,
+            assert.deepEqual(generated[2].payload,{type:'quiet',stream:false,n:1,messages,max_tokens:512,
                 chat_completion_source:'deepseek',model:'other-fixture',
                 reverse_proxy:'https://proxy.invalid',proxy_password:'fake-password'});
             proxies.pop();
             await assert.rejects(runProxy({messages,tokens:512}),/代理/);
-            assert.equal(generated.length,2);
+            assert.equal(generated.length,3);
             assert.equal(ctx().characters[ctx().characterId].avatar,second.avatar);
             assert.equal(read().oai_settings.preset_settings_openai,presets.items[0].name);
         } finally {api.llmConnections=previous;}

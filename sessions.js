@@ -1,4 +1,4 @@
-import { preview, visibleText } from './sessions-branch.js';
+import { preview, visibleText, withNotes, initialTitle } from './sessions-branch.js';
 export { userText } from './sessions-branch.js';
 
 const PAGE=50;
@@ -76,16 +76,20 @@ function sessionView(id) {
     return {id,cursor:null,pull:null,again:false,run:null,loading:0,version:0};
 }
 
-export function createSessions(agent,onChange=()=>{}) {
+export function createSessions(agent,onChange=()=>{},memory) {
     const state={list:[],id:null,messages:[],hasOlder:false,active:null,activeRuns:[],
         busy:false,live:'',phase:'',usage:null,error:''};
     let view=sessionView(null), watcher=null, disposed=false, writing=false, directoryVersion=0;
     let directoryTimer=null;
+    // Only runs accepted through this workbench can schedule a checkpoint.
+    // Watching the directory also covers switching away before a run ends.
+    const submitted=new Map();
     const current=v=>!disposed && v===view;
     // Switching sessions detaches the old content stream. Keep only the
     // running markers current, without opening any background conversation.
     function checkBackground() {
-        const needed=!disposed && state.activeRuns.some(h=>h.sessionId!==state.id);
+        const needed=!disposed && (state.activeRuns.some(h=>h.sessionId!==state.id) ||
+            [...submitted.values()].some(h=>h.runId!==state.active?.runId));
         if (!needed) {
             clearTimeout(directoryTimer);
             directoryTimer=null;
@@ -125,6 +129,7 @@ export function createSessions(agent,onChange=()=>{}) {
     }
     function setRun(v,run,active) {
         if (!current(v)) return;
+        if(['cancelled','failed'].includes(run.end)) submitted.delete(run.id);
         v.run=run;
         if (!active || watcher?.id!==run.id) detach();
         // Keep the directory stable across events within the same Run.
@@ -175,7 +180,16 @@ export function createSessions(agent,onChange=()=>{}) {
     async function directory() {
         const turn=++directoryVersion;
         const {sessions,activeRuns}=await agent.sessions.list();
-        if (turn===directoryVersion) publish({list:sessions,activeRuns:activeRuns??[]});
+        if(turn!==directoryVersion || disposed) return;
+        if(Array.isArray(activeRuns)) {
+            for(const [runId,{sessionId}] of submitted) {
+                if(activeRuns.some(h=>h.runId===runId)) continue;
+                submitted.delete(runId);
+                if(sessions.some(row=>row.id===sessionId))
+                    void Promise.resolve().then(()=>memory.summarize(sessionId,runId)).catch(()=>{});
+            }
+        }
+        publish({list:sessions,activeRuns:activeRuns??[]});
     }
     async function readPage(v,beforeSeq) {
         const page=await agent.sessions.read({sessionId:v.id,limit:PAGE,...(beforeSeq?{beforeSeq}:{})});
@@ -296,7 +310,7 @@ export function createSessions(agent,onChange=()=>{}) {
         if (state.active) throw new Notice('请等当前会话任务结束。');
         if (kind!=='compact' && (typeof text!=='string' || !text.trim())) throw new Notice('请先填写消息。');
         if (kind==='compact' && !source.id) throw new Notice('请先选择要压缩的会话。');
-        let target=source;
+        let target=source,untitled=false;
         if (!source.id || kind==='branch') {
             if (agent.sessions.profile?.load && !(await agent.sessions.profile.load()).profile)
                 throw new Notice('请先在 A 抽屉为应用内助手选择模型并保存配置。');
@@ -304,6 +318,7 @@ export function createSessions(agent,onChange=()=>{}) {
             const {session}=await agent.sessions.create();
             check();
             if (!session?.id || session.id===source.id) throw new Notice('未能创建独立会话。');
+            untitled=!session.title && !session.lastUsedAt;
             directoryVersion++;
             publish({list:[session,...state.list.filter(s=>s.id!==session.id)]});
             target=current(source)?switchTo(session.id):sessionView(session.id);
@@ -311,6 +326,19 @@ export function createSessions(agent,onChange=()=>{}) {
         const sessionId=target.id;
         let handle;
         try {
+            if(kind!=='compact' && memory && (kind==='branch' || !source.id || (!state.messages.length && current(target)))) {
+                const notes=await memory.firstTurn(kind==='branch'?source.id:sessionId);
+                check();
+                const attached=withNotes(text,notes);
+                // Only a just-created, untitled Session. Never rename a
+                // resumed conversation or let title failure duplicate a send.
+                if(attached!==text && untitled && agent.sessions.rename) {
+                    try {await agent.sessions.rename({sessionId,title:initialTitle(text)});}
+                    catch { /* use TT's automatic title */ }
+                    check();
+                }
+                text=attached;
+            }
             handle=kind==='compact' ? await agent.sessions.compact({sessionId})
                 : await agent.sessions.send({sessionId,text});
             if (!handle?.runId || handle.sessionId!==sessionId) throw Error('invalid receipt');
@@ -322,6 +350,7 @@ export function createSessions(agent,onChange=()=>{}) {
             throw error;
         }
         if (disposed) return handle;
+        if(memory && kind!=='compact') submitted.set(handle.runId,handle);
         if (current(target)) {
             target.version++;
             const run={id:handle.runId,seq:0,last:0,usage:null,status:handle.status,createdAt:handle.createdAt};
@@ -359,6 +388,6 @@ export function createSessions(agent,onChange=()=>{}) {
                 await sync(v);
             }
         },'未能确认停止状态，请刷新会话。'),
-        dispose(){disposed=true;clearTimeout(directoryTimer);detach();},
+        dispose(){disposed=true;submitted.clear();clearTimeout(directoryTimer);detach();},
     };
 }

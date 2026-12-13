@@ -20,7 +20,7 @@ const states = ['ok','error','start','cancelled'];
 const cancellation = () => new DiagnosticError('已取消操作。');
 
 export function createDiagnostics({api,extensions,context,busy,approve,onEvent,host,getMode=()=>'read',getRememberedMode=getMode,
-    getTools,connections,restartReady,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
+    getTools,connections,sessionMemory,restartReady,loadWorld=()=>import('/scripts/world-info.js'),loadPower=()=>import('/scripts/power-user.js')}) {
     const events = [], listeners = [];
     let disposed = false, reloadRequired = false, pending = null, saved = 0;
     const jobs=createJobs(record);
@@ -142,15 +142,16 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
         const {source,signal,target} = meta;
         if (!['ui','agent','codex'].includes(source)) throw new DiagnosticError('调用来源无效。');
         const external=source==='codex';
+        const session=source==='agent' && target?.kind==='session';
         const tool=external?checkBridgeTool(name,args,getMode()):
-            checkedTool(name,args,source==='ui' || (source==='agent' && target?.kind==='session'));
+            checkedTool(name,args,source==='ui' || session,session);
         // Schemas permit scalar arguments only. Pin the exact approved values.
         args=Object.freeze({...args});
         if (disposed || signal?.aborted) throw cancellation();
         if (name==='tt_events') return {events:events.slice()};
         const confirm=(prompt,commit)=>review(tool,args,meta,prompt,commit);
         const controls={api,host,extensions,context,jobs,review:confirm,source,getTools,loadWorld,loadPower,
-            connections,restartReady:external?restartReady:null,
+            connections,restartReady:external?restartReady:null,memoryCapabilities:external?sessionMemory?.capabilities:null,
             signal:signal??new AbortController().signal,markReload:()=>{reloadRequired=true;},
             read:(op,params)=>execute(op,params,meta)};
         record(name,source,'start');
@@ -179,6 +180,11 @@ export function createDiagnostics({api,extensions,context,busy,approve,onEvent,h
                 case 'tt_native': result=await nativeCall(controls,args); break;
                 case 'tt_run_script': result=await runScript(controls,args); break;
                 default: {
+                    if(tool.sessionOnly) {
+                        if(!sessionMemory || !session) throw new DiagnosticError('仅限原生助手会话。');
+                        result=await sessionMemory.query(name,args,meta);
+                        break;
+                    }
                     if(!tool.workspace) throw new DiagnosticError('工具未实现。');
                     const {runWorkspace}=await import('./workspace/index.js');
                     if(disposed || signal?.aborted) throw cancellation();

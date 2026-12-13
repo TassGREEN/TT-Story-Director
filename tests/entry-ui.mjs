@@ -8,6 +8,9 @@ import {readFile} from 'node:fs/promises';
 import {setTimeout as wait} from 'node:timers/promises';
 import {Window} from 'happy-dom';
 import {connectionFixture} from './connection-fixture.mjs';
+import {fixture as memoryFixture,message,at} from './memory-fixture.mjs';
+import {SUMMARY_TOOL,READ_TOOL,toolId} from '../catalog.js';
+import {attachedNotes} from '../sessions-branch.js';
 
 const base=new URL('../',import.meta.url);
 const manifest=JSON.parse(await readFile(new URL('manifest.json',base),'utf8'));
@@ -117,7 +120,7 @@ test('安装包入口：没有独立导演与原生助手模型，仍可从魔�
     assert.equal(page.events.listenerCount('CHAT_CHANGED'),0);
 });
 
-test('正式入口：导演和助手进入同一连接管理页，脚本不能确认切换，原生设置不重复开关',async t=>{
+test('导演直达设置：嵌入原生 API 整块，收起、导航、原生入口和退出都完整归还，不替用户切模型',async t=>{
     const page=await launch(t),f=connectionFixture();
     const api=window.__TAURITAVERN__.api;
     api.agent.sessions=f.api.agent.sessions;
@@ -125,13 +128,19 @@ test('正式入口：导演和助手进入同一连接管理页，脚本不能�
     Object.assign(page.ctx,f.ctx);
     const toggle=document.createElement('div');
     toggle.id='sys-settings-button';
-    toggle.innerHTML='<div class="drawer-toggle"></div><div id="rm_api_block"></div>';
+    toggle.innerHTML='<div class="drawer-toggle"><i></i></div><div id="rm_api_block" class="closedDrawer" style="display:none" slot="previous" data-tt-sensitive="original">'+
+        '<select id="main_api"><option>a</option><option>b</option></select><input type="password"></div><span>after</span>';
     document.body.append(toggle);
-    let opens=0;
-    toggle.firstElementChild.onclick=()=>{opens++;toggle.lastElementChild.classList.add('openDrawer');};
+    page.ctx.eventTypes.MODEL_TARGET_CREATED='created';
+    const original=toggle.innerHTML,body=toggle.children[1],field=body.querySelector('input'),main=body.querySelector('select');
+    let opens=0,changes=0;
+    toggle.firstElementChild.onclick=()=>{opens++;assert.equal(toggle.children[1],body);};
+    main.onchange=()=>changes++;
+    field.value='not-copied';
     await page.go('故事导演');
     const director=document.getElementById('yd-story-director');
     await until(()=>director.querySelector('[data-d=connectionInfo]').textContent.includes('目标甲'));
+    const directorListeners=page.events.listenerCount('created');
     assert(imported.has(targetPath));
     assert.equal(director.querySelector('input[type=password],input[type=url],[data-d=fetch],[data-d=mode]'),null);
     director.querySelector('[data-tab=setup]').click();
@@ -139,6 +148,30 @@ test('正式入口：导演和助手进入同一连接管理页，脚本不能�
     const byLabel=label=>page.shadow.querySelector('button[aria-label="'+label+'"]');
     const panel=page.shadow.querySelector('.connection-panel');
     assert.equal(panel.dataset.ttSensitive,'true');
+    assert.deepEqual(Array.from(page.shadow.querySelectorAll('nav button'),button=>button.getAttribute('aria-label')),
+        ['助手','故事导演','插件','诊断','设置']);
+    assert.equal(page.shadow.querySelector('.rail .settings'),null);
+    assert.equal(byLabel('酒馆 API 设置'),null);
+    const sections=()=>Array.from(page.shadow.querySelectorAll('.fold'));
+    assert.deepEqual(sections().map(s=>s.dataset.section),['api','tools','bridge']);
+    const attached=()=>{
+        assert.equal(body.parentElement.id,'tt-workbench');
+        assert.equal(body.slot,'tt-native-connections');
+        assert.equal(body.dataset.ttSensitive,'true');
+        assert.equal(document.querySelectorAll('#main_api').length,1);
+        assert.equal(document.getElementById('main_api'),main);
+        assert.equal(field.value,'not-copied');
+        assert.equal(page.events.listenerCount('created'),directorListeners+1);
+    };
+    const restored=(listeners=directorListeners)=>{
+        assert.equal(toggle.children[1],body);
+        assert.equal(toggle.innerHTML,original);
+        assert.equal(field.value,'not-copied');
+        assert.equal(page.events.listenerCount('created'),listeners);
+    };
+    attached();
+    main.dispatchEvent(new Event('change',{bubbles:true}));
+    assert.equal(changes,1);
     assert.equal(director.hidden,true);
     assert.doesNotMatch(panel.innerHTML,/reference-A|fixture.invalid|model-target-|type="password"/);
     const select=panel.querySelector('select');
@@ -152,24 +185,145 @@ test('正式入口：导演和助手进入同一连接管理页，脚本不能�
     assert(dialog.open);
     dialog.querySelector('.actions button').click();
     await pending;
-    byLabel('酒馆 API 设置').click();
+    f.targets[1].name='新目标';
+    page.events.emit('created');
+    await until(()=>select.textContent.includes('新目标'));
+    attached();
+    sections()[0].open=false;
+    sections()[0].dispatchEvent(new Event('toggle'));
+    restored();
+    await page.go('助手');
+    await page.go('设置');
+    assert.equal(sections()[0].open,false);
+    sections()[0].open=true;
+    sections()[0].dispatchEvent(new Event('toggle'));
+    attached();
+    byLabel('收起工作台').click();
+    restored();
+    document.getElementById('tt-workbench-launch').click();
+    await until(()=>body.parentElement.id==='tt-workbench');
+    assert.equal(opens,0);
+    toggle.querySelector('.drawer-toggle i').click();
+    restored();
     assert.equal(opens,1);
     assert(page.shadow.querySelector('.frame').hidden);
     document.getElementById('tt-workbench-launch').click();
-    await until(()=>page.shadow.querySelector('.connection-panel')!==panel && byLabel('酒馆 API 设置'));
-    byLabel('酒馆 API 设置').click();
-    assert.equal(opens,1);
+    await until(()=>body.parentElement.id==='tt-workbench');
     await page.go('助手');
-    await byLabel('助手配置').onclick();
+    restored();
+    await byLabel('共享笔记').onclick();
+    assert(sections()[1].open && page.shadow.querySelector('.memory-panel').open);
     assert.match(page.shadow.querySelector('.connection-panel').textContent,/助手当前使用：目标甲/);
+    attached();
     assert.deepEqual(f.saves,[]);
     assert.deepEqual(f.calls,[]);
     assert.deepEqual(page.requests,[]);
+    window.dispatchEvent(new Event('pagehide'));
+    restored(0);
+});
+
+test('设置还在读取时离开或收起，不会迟到接管原生抽屉；重复点设置不丢待保存选择',async t=>{
+    const page=await launch(t),f=connectionFixture();
+    const api=window.__TAURITAVERN__.api;
+    api.agent.sessions=f.api.agent.sessions;
+    api.llmConnections=f.api.llmConnections;
+    Object.assign(page.ctx,f.ctx);
+    const parent=document.createElement('div');
+    parent.id='sys-settings-button';
+    parent.innerHTML='<div class="drawer-toggle"></div><div id="rm_api_block"><select id="main_api"></select></div>';
+    document.body.append(parent);
+    const panel=parent.lastElementChild;
+    const original=f.api.agent.sessions.profile.load;
+    for(const hide of [false,true]) {
+        const gate=Promise.withResolvers();
+        f.api.agent.sessions.profile.load=()=>gate.promise;
+        const slow=page.go('设置');
+        if(hide) page.shadow.querySelector('button[aria-label="收起工作台"]').click();
+        else await page.go('诊断');
+        gate.resolve(await original());
+        await slow;
+        assert(panel.parentNode===parent);
+    }
+    f.api.agent.sessions.profile.load=original;
+    document.getElementById('tt-workbench-launch').click();
+    await until(()=>panel.parentNode.id==='tt-workbench');
+    const check=page.shadow.querySelector('.tool-option input');
+    check.click();
+    assert(check.checked);
+    await page.go('设置');
+    assert(check.isConnected && check.checked);
+    assert.deepEqual(f.saves,[]);
+});
+
+test('从真实入口发送两段合成会话：新会话自动带入上次摘要，直接查原文，不给主聊天发消息',async t=>{
+    const page=await launch(t),f=memoryFixture(t);
+    const api=window.__TAURITAVERN__.api;
+    Object.assign(api,{extension:f.api.extension,llmConnections:f.api.llmConnections});
+    Object.assign(page.ctx,f.ctx);
+    api.agent.sessions=f.sessions;
+    let serial=0,finish;
+    f.rooms.clear();
+    f.activeRuns.length=0;
+    f.profile.tools.allow.push(toolId('tt_status'),toolId('tt_workspace'));
+    await f.setSince(0);
+    await f.memory.saveNotes('','- 本机合成环境');
+    f.sessions.create=async()=>({session:f.room('test_'+(++serial)).session});
+    f.sessions.send=async({sessionId,text})=>{
+        const runId='round_'+serial;
+        f.rooms.get(sessionId).messages.push(message(1,runId,'user',text));
+        const active={sessionId,runId,createdAt:at(0),status:'calling_model'};
+        f.activeRuns.push(active);
+        return active;
+    };
+    api.agent.subscribe=(runId,fn)=>{
+        finish=answer=>{
+            const running=f.activeRuns.shift();
+            f.rooms.get(running.sessionId).messages.push(message(2,runId,'assistant',answer));
+            fn({type:'run_completed',runId,seq:1});
+        };
+        return ()=>{};
+    };
+    const click=label=>page.shadow.querySelector('button[aria-label="'+label+'"]').onclick();
+    const send=async text=>{
+        const composer=page.shadow.querySelector('textarea.draft');
+        composer.value=text;
+        composer.dispatchEvent(new Event('input'));
+        await click('发送消息');
+        assert.equal(composer.value,'');
+        return f.rooms.get('test_'+serial).messages[0];
+    };
+    await click('刷新当前页');
+    await until(()=>page.shadow.querySelector('.assistant .flag')?.textContent.includes('个工作台工具'));
+    const one=await send('首条真实用户文本');
+    assert.match(attachedNotes(one),/故事导演已内置[\s\S]*本机合成环境/);
+    assert.equal(f.calls.length,0);
+    finish('示例答复'.repeat(1000));
+    await until(()=>f.raw().includes('fixture text'));
+    assert.equal(f.calls.length,1);
+    assert.doesNotMatch(JSON.stringify(f.calls[0].payload.messages),/本机合成环境|故事导演已内置/);
+    await click('新对话');
+    const two=await send('第二个会话');
+    assert.match(attachedNotes(two),/本机合成环境[\s\S]*fixture text/);
+    const meta={target:{kind:'session',sessionId:'test_2'},runId:'round_2',signal:new AbortController().signal};
+    const list=await page.tools.get(SUMMARY_TOOL)({},meta);
+    assert.equal(list.items.length,1);
+    assert.equal(list.items[0].summary,'fixture text');
+    const read=await page.tools.get(READ_TOOL)({sessionId:list.items[0].sessionId},meta);
+    assert.equal(read.messages[0].text,'示例答复'.repeat(1000));
+    const prior=await page.tools.get(READ_TOOL)(read.next,meta);
+    assert.equal(prior.messages[0].text,'首条真实用户文本');
+    assert.equal(page.shadow.querySelector('dialog').open,false);
+    finish('短回复');
+    await wait(25);
+    assert.equal(f.calls.length,1);
+    assert.deepEqual(page.ctx.chat,[]);
+    assert.deepEqual(page.requests,[]);
+    assert.deepEqual(f.saves,[]);
 });
 
 test('升级与冷启动：保留原档位，切回只读也会保存，关闭后重启不联网；弹窗不能用脚本确认',async t=>{
     const first=await launch(t,{[on]:'on',[mode]:'full'});
-    await first.go('调试桥');
+    await first.go('设置');
     assert.equal(localStorage.getItem(mode),'full');
     assert.equal(first.shadow.querySelectorAll('.capability').length,25);
     assert(first.requests.length && first.requests.every(name=>name==='runtime.link.json'));
@@ -179,9 +333,11 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     assert.equal((await second.status()).bridgeMode,'full');
     assert.equal((await second.status()).rememberedMode,'full');
     assert(second.requests.every(name=>name==='runtime.link.json'));
-    await second.go('调试桥');
+    await second.go('设置');
+    const pristine=second.shadow.querySelector('.connection-panel');
     const click=label=>second.shadow.querySelector('button[aria-label="'+label+'"]').onclick();
     await click('只读');
+    assert.equal(second.shadow.querySelector('.connection-panel'),pristine);
     assert.equal(localStorage.getItem(mode),'read');
     assert.equal(second.shadow.querySelectorAll('.capability').length,7);
     const switching=click('调试');
@@ -199,7 +355,7 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     assert.equal((await second.status()).bridgeMode,'off');
     await second.close();
     const third=await launch(t,{[mode]:'full'});
-    await third.go('调试桥');
+    await third.go('设置');
     assert.equal((await third.status()).bridgeMode,'off');
     assert.deepEqual(third.requests,[]);
     assert.match(third.shadow.querySelector('.pane').textContent,/下次手动开启时使用「完整控制」/);
@@ -212,14 +368,14 @@ test('升级与冷启动：保留原档位，切回只读也会保存，关闭�
     assert.equal(localStorage.getItem(on),null);
 });
 
-test('助手通过正式入口收到相同的 17 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
+test('助手通过正式入口收到相同的 19 项工具；收起面板仍能预览、拒绝和撤回目录请求',async t=>{
     const {tools,shadow,ctx,requests,status}=await launch(t);
     ctx.characters[0].name='<img alt="book">海港';
     ctx.characters[0].description='private full card';
     const call=(name,cancel=new AbortController())=>tools.get(name)({},{
         target:{kind:'session'},runId:'fixture-run',signal:cancel.signal,
     });
-    assert.deepEqual((await call('tt_workspace')).session,{registered:17,failed:[]});
+    assert.deepEqual((await call('tt_workspace')).session,{registered:19,failed:[]});
     assert(imported.has('/scripts/power-user.js'));
     shadow.querySelector('button[aria-label="收起工作台"]').click();
     assert(shadow.querySelector('.frame').hidden);

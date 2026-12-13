@@ -1,17 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSessions,userText } from '../sessions.js';
+import {attachedNotes} from '../sessions-branch.js';
 
 const at=n=>new Date(1_700_000_000_000+n*1000).toISOString();
 const text=value=>({type:'text',text:value});
 function message(seq,runId,role,...parts) {
     return {seq,runId,createdAt:at(seq),message:{role,parts:parts.map(p=>typeof p==='string'?text(p):p)}};
 }
-function fake() {
+function fake(memory) {
     let serial=0;
     const rooms=new Map(),streams=new Map(),journal=new Map(),sent=[],cancelled=[];
     function room(id,messages=[]) {
         const item={session:{id,title:id,createdAt:at(0)},messages,activeRun:null};
+        if(id.startsWith('new-') && memory) item.session.title=null;
         rooms.set(id,item);
         return item;
     }
@@ -64,10 +66,90 @@ function fake() {
         streams.get(runId)?.callback(event);
     }
     const changes=[];
-    const ctrl=createSessions(agent,s=>changes.push({id:s.id,phase:s.phase}));
+    const ctrl=createSessions(agent,s=>changes.push({id:s.id,phase:s.phase}),memory);
     return {agent,ctrl,state:ctrl.state,rooms,room,changes,streams,sent,cancelled,emit,launch};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('共享笔记仅在第一条带入，退到其他会话仍能检查终态一次；浏览历史和压缩不触发',async()=>{
+    const first=[],completed=[];
+    const {room,ctrl,state,sent,rooms,emit}=fake({
+        firstTurn:async excluded=>{first.push(excluded);return '资料快照 · '+first.length;},
+        summarize:async(...args)=>completed.push(args),
+    });
+    room('history',[message(1,'old','user','从前的问题'),message(2,'old','assistant','从前的答复')]);
+    await ctrl.refresh();
+    await ctrl.select('history');
+    await ctrl.select(null);
+    assert.deepEqual(completed,[]);
+    const run=await ctrl.send('第一次');
+    const id=state.id;
+    assert.equal(userText(state.messages[0]),'第一次');
+    assert.equal(attachedNotes(state.messages[0]),'资料快照 · 1');
+    assert.equal(rooms.get(id).session.title,'第一次');
+    const data=rooms.get(id);
+    data.messages.push(message(2,run.runId,'assistant','第一答'));
+    data.activeRun=null;
+    emit(run.runId,'run_completed');
+    await flush();
+    await ctrl.refresh();
+    assert.deepEqual(completed,[[id,run.runId]]);
+    const second=await ctrl.send('第二次');
+    assert.equal(sent.at(-1).text,'第二次');
+    await ctrl.select('history');
+    data.messages.push(message(4,second.runId,'assistant','第二答'));
+    data.activeRun=null;
+    await ctrl.refresh();
+    await ctrl.refresh();
+    assert.deepEqual(completed,[[id,run.runId],[id,second.runId]]);
+    assert.equal(state.id,'history');
+    const compact=await ctrl.compact();
+    rooms.get('history').activeRun=null;
+    emit(compact.runId,'run_completed');
+    await flush();
+    assert.equal(completed.length,2);
+    await ctrl.select(id);
+    const branch=await ctrl.branch(3,'改问');
+    assert.notEqual(state.id,id);
+    assert.equal(userText(state.messages[0]),'改问');
+    assert.equal(attachedNotes(state.messages[0]),'资料快照 · 2');
+    assert.equal(rooms.get(state.id).session.title,'改问');
+    assert.match(sent.at(-1).text,/第一次.*第一答/);
+    assert.doesNotMatch(sent.at(-1).text,/资料快照 · 1|第二答/);
+    assert.deepEqual(first,[id,id]);
+    rooms.get(state.id).activeRun=null;
+    emit(branch.runId,'run_failed');
+    await flush();
+    assert.equal(completed.length,2);
+    ctrl.dispose();
+});
+
+test('送出后仅终态检查，不因后台摘要失败重发或在切换时串入别的会话',async()=>{
+    const gate=Promise.withResolvers();
+    let calls=0;
+    const {ctrl,state,sent,rooms,room,emit}=fake({
+        firstTurn:()=>gate.promise,summarize:async()=>{calls++;throw Error('independent error');},
+    });
+    room('elsewhere');
+    const action=ctrl.send('刚创建');
+    await flush();
+    const id=state.id;
+    await ctrl.select('elsewhere');
+    gate.resolve('仅给新会话的笔记');
+    const run=await action;
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].sessionId,id);
+    rooms.get(id).activeRun=null;
+    emit(run.runId,'run_completed');
+    await ctrl.refresh();
+    await flush();
+    assert.equal(calls,1);
+    assert.equal(sent.length,1);
+    assert.equal(state.id,'elsewhere');
+    assert.equal(state.messages.length,0);
+    assert.equal(state.error,'');
+    ctrl.dispose();
+});
 
 test('切走后清理后台任务标记，不拉取其他会话正文，空闲后停止轮询',async t=>{
     t.mock.timers.enable({apis:['setTimeout']});

@@ -7,6 +7,9 @@ import { createDiagnostics } from '../diagnostics.js';
 import { registerTools, toolId } from '../catalog.js';
 import { settingsView } from '../settings.js';
 import { connectionFixture } from './connection-fixture.mjs';
+import { fixture as withMemory } from './memory-fixture.mjs';
+import { attachedNotes,withNotes } from '../sessions-branch.js';
+import { renderMessage } from '../transcript.js';
 
 const fail=code=>error=>error.code===code;
 function fixture(t) {
@@ -263,7 +266,7 @@ test('模型目标经单次确认后只改模型，不丢未保存的工具勾�
     assert.equal(f.calls.length,0);
 });
 
-test('首次使用未保存助手配置，保留两个原生入口但不替用户创建权限',async t=>{
+test('首次使用未保存助手配置，保留内嵌 API 和原生助手入口但不替用户创建权限',async t=>{
     fixture(t);
     const f=connectionFixture();
     f.profile=null;
@@ -271,7 +274,7 @@ test('首次使用未保存助手配置，保留两个原生入口但不替用�
     assert.match(node.textContent,/A 抽屉/);
     assert(node.querySelector('.connection-panel select').disabled);
     assert(node.querySelector('[aria-label="打开原生助手"]'));
-    assert(node.querySelector('[aria-label="酒馆 API 设置"]'));
+    assert(node.querySelector('slot[name="tt-native-connections"]'));
     assert.equal(node.querySelector('.tool-option'),null);
     assert.deepEqual(f.saves,[]);
 });
@@ -281,6 +284,7 @@ test('助手选择沿用原有授权，目录读取标记单独确认；只读�
     const profile={tools:{allow:[toolId('tt_status')],deny:[]}};
     const api={agent:{sessions:{profile:{load:async()=>({profile})}},tools:{register:async()=>{}}}};
     const node=await settingsView({api,tools:registerTools(api,app.execute)},{});
+    document.body.append(node);
     assert.equal(node.querySelectorAll('input:checked').length,1);
     assert.match(node.textContent,/角色、预设与世界书/);
     assert.match(node.textContent,/外观、排版与性能/);
@@ -288,5 +292,122 @@ test('助手选择沿用原有授权，目录读取标记单独确认；只读�
     const enabled=Array.from(node.querySelectorAll('.tool-option')).filter(label=>label.querySelector('input').checked);
     assert(enabled.some(label=>label.textContent.includes('角色书架') && label.textContent.includes('预览确认')));
     assert(!enabled.some(label=>label.textContent.includes('逐次确认')));
+    assert(!enabled.some(label=>label.textContent.includes('授权后直读')));
+    const memory=node.querySelectorAll('.memory-panel .tool-option input');
+    assert.equal(memory.length,2);
+    memory[0].click();
+    node.querySelector('button[aria-label="选用只读工具"]').click();
+    assert(memory[0].checked && !memory[1].checked);
     assert.deepEqual(profile.tools.allow,[toolId('tt_status')]);
+});
+
+test('共享笔记编辑、撤销、按会话手动整理、分段开关与撤权；确认前不请求模型也不改配置',async t=>{
+    fixture(t);
+    const f=withMemory(t);
+    const prompts=[],saved=[],toasts=[];
+    let yes=false;
+    const ui={currentSession:()=>f.other.session.id,modal:{ask:async prompt=>{
+        prompts.push(prompt.title+' '+prompt.body.textContent);return yes;
+    }},saved:value=>saved.push(value),toast:(message,bad)=>toasts.push({message,bad})};
+    const services={api:f.api,tools:f.tools,sessionMemory:f.memory,connections:f.connections};
+    const node=await settingsView(services,ui);
+    document.body.append(node);
+    t.after(()=>node.dispose());
+    node.activate('memory');
+    const panel=node.querySelector('.memory-panel');
+    const notes=panel.querySelector('textarea');
+    const auto=panel.querySelector('.memory-notes input');
+    const button=label=>node.querySelector('button[aria-label="'+label+'"]');
+    const input=value=>{notes.value=value;notes.dispatchEvent(new Event('input'));};
+    await panel.refresh();
+    assert(panel.open && panel.dataset.ttSensitive==='true');
+    assert.equal(auto.checked,false);
+    assert.equal(button('保存笔记').disabled,true);
+    input('草稿');
+    assert(services.notesDraft);
+    button('撤销编辑').click();
+    assert.equal(notes.value,'');
+    input('固定偏好 <img src=x>');
+    await button('保存笔记').onclick();
+    assert(!services.notesDraft);
+    assert.match(f.raw(),/固定偏好/);
+    assert.equal(panel.querySelector('img'),null);
+    auto.checked=true;
+    await auto.onchange();
+    assert(!auto.checked);
+    assert.match(prompts.at(-1),/额外计费/);
+    yes=true;
+    auto.checked=true;
+    await auto.onchange();
+    assert(auto.checked);
+    assert((await f.memory.editor('elsewhere')).auto);
+    assert.equal(f.calls.length,0);
+    f.turn(f.other);
+    yes=false;
+    await button('整理本会话').onclick();
+    assert.equal(f.calls.length,0);
+    yes=true;
+    await button('整理本会话').onclick();
+    assert.equal(f.calls.length,1);
+    assert.equal(panel.querySelector('.stack-tight > pre').textContent,'fixture text');
+    const preview=panel.querySelector('.sub-fold');
+    preview.open=true;
+    await preview.ontoggle();
+    assert.match(preview.querySelector('pre').textContent,/固定偏好[\s\S]*fixture text/);
+    assert(!preview.querySelector('img'));
+    assert.equal(f.calls.length,1);
+    const current=f.other.messages[0];
+    current.message.parts[0].text=withNotes('真正的问题',await f.memory.firstTurn());
+    const rendered=renderMessage(current,{});
+    assert.equal(rendered.querySelector('.human .bubble').textContent,'真正的问题');
+    assert.equal(rendered.querySelector('.memory-line .plain').textContent,attachedNotes(current));
+    assert(!rendered.querySelector('img'));
+    await button('删除本会话摘要').onclick();
+    assert(!f.raw().includes('fixture text'));
+    assert.match(f.raw(),/固定偏好/);
+    const boxes=panel.querySelectorAll('.tool-option input');
+    assert(boxes[0].checked && boxes[1].checked);
+    boxes[0].click();
+    await button('保存工具选择').onclick();
+    await panel.refresh();
+    assert.equal(saved.length,1);
+    assert.match(prompts.at(-1),/不再逐次确认/);
+    assert.equal(button('整理本会话').disabled,true);
+    assert(!auto.checked);
+    assert.equal(await f.memory.firstTurn(),'');
+    assert.equal(f.calls.length,1);
+    assert.deepEqual(toasts.filter(t=>t.bad),[]);
+});
+
+test('记事草稿在切页后恢复，外部修改不被覆盖；桥上报请求不会重建表单',async t=>{
+    fixture(t);
+    const f=withMemory(t);
+    const services={api:f.api,tools:f.tools,sessionMemory:f.memory,connections:f.connections,
+        bridgeState:{status:'waiting'},bridgeMode:'full',bridgeEnabled:true,receiving:true};
+    async function view() {
+        const node=await settingsView(services,{});
+        document.body.append(node);
+        node.activate('memory');
+        await node.querySelector('.memory-panel').refresh();
+        return node;
+    }
+    const first=await view();
+    const textarea=first.querySelector('textarea');
+    textarea.value='本机正在写';
+    textarea.dispatchEvent(new Event('input'));
+    const check=first.querySelector('.tool-option input');
+    check.click();
+    assert(!check.checked);
+    services.bridgeState={status:'working',message:'正在执行'};
+    first.onBridge();
+    assert.equal(first.querySelector('.bridge-message').textContent,'正在执行');
+    assert(first.querySelector('textarea')===textarea && first.querySelector('.tool-option input')===check && !check.checked);
+    first.dispose();first.remove();
+    await f.memory.saveNotes('','另一份固定笔记');
+    const second=await view();
+    t.after(()=>second.dispose());
+    assert.equal(second.querySelector('textarea').value,'本机正在写');
+    assert(second.querySelector('button[aria-label="保存笔记"]').disabled);
+    second.querySelector('button[aria-label="撤销编辑"]').click();
+    assert.equal(second.querySelector('textarea').value,'另一份固定笔记');
 });

@@ -1,5 +1,5 @@
 import {userText} from './sessions.js';
-import {visibleText} from './sessions-branch.js';
+import {attachedNotes,visibleText} from './sessions-branch.js';
 import {el,div,text,icon,row,btn,compactBtn,codeBlock,flag,time} from './elements.js';
 import {CATALOG,toolId} from './catalog.js';
 
@@ -49,6 +49,8 @@ export function renderMessage(entry,actions) {
             group.append(div('turn '+(user?'human':'agent'),
                 div('turn-head',user?null:icon('feather'),text(user?'你':'应用内助手'),text(time(entry.createdAt),'timestamp')),
                 user?div('plain bubble',content):prose(content,actions.copy),tools));
+            const notes=attachedNotes(entry);
+            if(notes) group.append(el('details','memory-line',el('summary','','已带入共享笔记 · 查看本次快照'),div('plain',notes)));
         }
     }
     for(const part of message.parts) {

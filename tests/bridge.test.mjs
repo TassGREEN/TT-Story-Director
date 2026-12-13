@@ -78,9 +78,11 @@ const pageRequest=f=>(url,init)=>url.endsWith('runtime.link.json')?Response.json
 
 test('无屏验收脚本只读：独立 MCP 进程遵守档位，不请求模型、不写配置、不输出名称',async t=>{
     const f=fixture(t),shared=connectionFixture(),calls=[];
+    const access={storage:true,summaries:true,originals:true,automatic:true};
     const verify=fileURLToPath(new URL('./tt-live.mjs',import.meta.url));
     const app=createDiagnostics({...shared.options,getMode:()=>browser.mode,
         connections:{summary:async()=>({...await shared.connections.summary(),nativeSettingsAvailable:true})},
+        sessionMemory:{capabilities:async()=>access},
         restartReady:async()=>false,loadWorld:async()=>null,loadPower:async()=>null,
         getTools:()=>CATALOG.map(()=>({ok:true})),approve:()=>assert.fail('unexpected review')});
     const browser=createBridge({request:pageRequest(f),execute:async(name,args,meta)=>{
@@ -105,7 +107,8 @@ test('无屏验收脚本只读：独立 MCP 进程遵守档位，不请求模型
     assert.equal((await run()).mode,'read');
     assert.deepEqual(calls,['tt_status','tt_inspect']);
     browser.setMode('debug');
-    const report=await run('--require-shared');
+    const report=await run('--require-shared','--require-memory');
+    assert.deepEqual(report.assistantAccess,access);
     assert.deepEqual(calls,['tt_status','tt_inspect','tt_workspace','tt_events']);
     assert.equal(report.connection.directorReady,true);
     assert.equal(report.restartReady,false);

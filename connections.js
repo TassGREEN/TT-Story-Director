@@ -1,9 +1,10 @@
 import { editProfile, savingProfile } from './profile.js';
 import { ConnectionError, connectionRoute, sendQuiet } from './connection-route.js';
+import { nativeSettingsAvailable } from './native-api.js';
 
 const unavailable='无法读取酒馆连接，请检查 TT 版本和原生助手设置。';
 const stale='助手或模型目标已变化，请刷新后重新确认。';
-const resync='助手连接尚未同步，请在「助手设置 → API 连接」重新应用模型目标。';
+const resync='助手连接尚未同步，请在「设置 → API 连接」重新应用模型目标。';
 const changed='助手连接已变化，本次已停止。请核对模型后再继续。';
 const trim=value=>typeof value==='string'?value.trim():'';
 const safe=error=>error instanceof ConnectionError?error.message:unavailable;
@@ -83,7 +84,7 @@ export function createConnections({api,context,busy=()=>false,
             if(!configured(model)) throw new ConnectionError('请选择一个酒馆模型目标。');
             if(isTarget(model)) {
                 if(!entries) throw new ConnectionError(unavailable);
-                if(!target) throw new ConnectionError('助手使用的模型目标已不存在，请在助手设置中重新选择。');
+                if(!target) throw new ConnectionError('助手使用的模型目标已不存在，请在「设置 → API 连接」重新选择。');
                 if(target.issue) throw new ConnectionError(target.issue);
             }
             if(!connection) throw new ConnectionError(isTarget(model)?resync:'未找到助手的原生连接，请重新选择模型目标。');
@@ -152,7 +153,7 @@ export function createConnections({api,context,busy=()=>false,
             selectableCount:entries?.filter(item=>!item.issue).length??null,
             connectionStored:stored,bindingResolved:Boolean(route),directorReady:!issue,
             canSelect:Boolean(profile && entries?.some(item=>!item.issue) && canSave()),
-            nativeSettingsAvailable:Boolean(globalThis.document?.querySelector('#sys-settings-button .drawer-toggle'))};
+            nativeSettingsAvailable:nativeSettingsAvailable()};
     }
 
     async function checked(signal,pinned) {

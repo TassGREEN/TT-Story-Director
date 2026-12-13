@@ -1,11 +1,12 @@
-import { registerTools } from './catalog.js';
+import { registerTools,toolId } from './catalog.js';
 import { createDiagnostics } from './diagnostics.js';
-import { deferToPrimary } from './diagnostics-plugins.js';
+import { deferToPrimary,listPlugins } from './diagnostics-plugins.js';
 import { createBridge } from './bridge/client.js';
 import { createPreferences } from './bridge/preferences.js';
 import { createConnections } from './connections.js';
 import { directorStatus } from './director-dock.js';
-import { savingProfile } from './profile.js';
+import { allowed,savingProfile } from './profile.js';
+import { createSessionMemory } from './memory/index.js';
 
 const fail=message=>globalThis.toastr?.error?.(message,'砚台');
 function installEntries(show) {
@@ -55,19 +56,40 @@ function start(extensions,tt) {
     const preferences=createPreferences();
     const working=()=>busy() || tt.isChatSaving || tt.canSubmitAgentGuidance?.('x') ||
         directorStatus().busy || diagnostics.isWorking();
-    const connections=createConnections({api,context,busy:working});
+    const connections=createConnections({api,context,busy:()=>working() || sessionMemory.busy});
+    const sessionMemory=createSessionMemory({api,connections,busy:working,
+        notify:(message,bad)=>panel?.toast(message,bad),
+        environment:profile=>{
+            const ids=allowed(profile);
+            const facts=['当前在应用内助手，已授权 '+ids.length+' 个砚台工具。'];
+            if(ids.includes(toolId('tt_status'))) {
+                facts.push(directorStatus().source==='builtin'?'故事导演已内置，与助手共用模型目标，角色主聊天独立。':'故事导演使用独立版。');
+            }
+            if(ids.includes(toolId('tt_plugins'))) {
+                try {
+                    const {enabled,total,plugins}=listPlugins(extensions);
+                    const labels=plugins.filter(item=>item.enabled).slice(0,12)
+                        .map(item=>item.name+(item.version?' '+item.version:'')).join('、');
+                    facts.push('第三方扩展启用 '+enabled+'/'+total+'（不代表加载成功）'+
+                        (labels?'：'+labels.slice(0,380)+(enabled>12 || labels.length>380?'…':''):'')+'。');
+                } catch { /* A missing plugin catalogue should not drop the notes. */ }
+            }
+            if(ids.includes(toolId('tt_workspace'))) facts.push('资源、连接和显示状态可用 tt_workspace 核对。');
+            return facts.join('\n');
+        },
+    });
     // Aggregate only. This is a best-effort preflight, not an exit command.
     async function restartReady() {
         const {activeRuns}=await api.agent.sessions.list();
         const composer=document.getElementById('send_textarea');
         if(!Array.isArray(activeRuns) || !composer) return null;
-        return !(working() || activeRuns.length || savingProfile(api) || panel?.pending ||
+        return !(working() || sessionMemory.busy || activeRuns.length || savingProfile(api) || panel?.pending ||
             composer.value.length || document.querySelector('.ttia-composer textarea')?.value.length ||
             document.getElementById('file_form_input')?.files?.length ||
             document.querySelector('dialog[open], #curEditTextarea, .reasoning_edit_textarea, .mes_edit_textarea'));
     }
     const services={
-        api,context,busy,tt,connections,
+        api,context,busy,tt,connections,sessionMemory,
         get bridgeState(){return bridgeState;},
         get bridgeEnabled(){return bridge.enabled;},
         get bridgeMode(){return bridge.mode;},
@@ -84,7 +106,7 @@ function start(extensions,tt) {
             await writeClipboardText(text);
         },
     };
-    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,restartReady,host:tt,getMode:()=>bridge.mode,
+    const diagnostics=createDiagnostics({api,extensions,context,busy,connections,sessionMemory,restartReady,host:tt,getMode:()=>bridge.mode,
         getRememberedMode:preferences.mode,getTools:()=>registered,
         approve:async item=>(await getPanel()).approve(item),
         onEvent:event=>panel?.onEvent(event),
@@ -136,7 +158,7 @@ function start(extensions,tt) {
     diagnostics.record('workbench_ready');
     window.addEventListener('pagehide',()=>{
         window.removeEventListener('storage',onStorage);
-        panel?.dispose();bridge.stop();diagnostics.dispose();
+        panel?.dispose();sessionMemory.dispose();bridge.stop();diagnostics.dispose();
     },{once:true});
 }
 

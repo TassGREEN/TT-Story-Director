@@ -16,6 +16,7 @@ const paths={
     link:'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 4a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
     check:'m4 12 5 5L20 6',more:'M5 12h.1M12 12h.1M19 12h.1',
     archive:'M3 4h18v4H3zM5 8v12h14V8M9 12h6',
+    book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
     clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6l3 1',
 };
 export function icon(name) {

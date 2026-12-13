@@ -7,7 +7,7 @@ export function createAssistant(services,ui) {
     const {api,context,diagnostics}=services;
     const {toast,modal,go,copy}=ui;
     const drafts=new Map();
-    const control=createSessions(api.agent,()=>draw());
+    const control=createSessions(api.agent,()=>draw(),services.sessionMemory);
     const s=control.state;
     const thread=div('thread'), older=btn('载入更早的消息',()=>task(()=>control.older()),{cls:'more'});
     thread.setAttribute('role','log');
@@ -24,7 +24,7 @@ export function createAssistant(services,ui) {
     const compress=compactBtn('archive','压缩当前会话',compact);
     const usage=text('','usage');
     const phase=text('','phase');
-    const config=btn('助手配置',()=>go('settings'),{cls:'small',symbol:'tools'});
+    const config=btn('共享笔记',()=>go('settings','memory'),{cls:'small',symbol:'book'});
     const composer=div('composer',draft,spread(row(config,compress,usage),row(phase,stop,send)));
     composer.dataset.ttSensitive='true';
     const alert=div('notice');
@@ -92,7 +92,7 @@ export function createAssistant(services,ui) {
     }
     async function branch(entry,editing) {
         if (s.busy || s.active || starting) return;
-        if (!profile) return go('settings');
+        if (!profile) return go('settings','api');
         const previous=s.id;
         await task(async()=>{
             const preview=value=>control.previewBranch(entry.seq,value);
@@ -147,7 +147,7 @@ export function createAssistant(services,ui) {
                 option('pulse','排查运行问题','查看错误、事件和请求耗时',()=>go('diagnostics')),
                 option('grid','检查插件','核对版本、依赖和启用状态',()=>go('plugins')),
                 option('tools',count?'分析环境':'连接助手工具',count?'请助手检查可用接口':'选择助手可以调用的功能',()=>{
-                    if(!count)return go('settings');
+                    if(!count)return go('settings',ready?'tools':'api');
                     prefill('请只读检查酒馆的运行状态和已启用插件的异常。区分能确认的事实和需要我配合的地方，不修改任何设置。');
                 })));
     }

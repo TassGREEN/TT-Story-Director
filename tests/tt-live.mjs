@@ -14,7 +14,7 @@ function check(ok) {
 }
 
 let step='启动';
-async function verify(dir,requireShared) {
+async function verify(dir,requireShared,requireMemory) {
     check(dir && isAbsolute(dir));
     const child=spawn(process.execPath,[fileURLToPath(new URL('../bridge/server.mjs',import.meta.url)),'--dir',dir],
         {stdio:['pipe','pipe','ignore'],windowsHide:true});
@@ -42,6 +42,7 @@ async function verify(dir,requireShared) {
         child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
         const {tools}=await call('tools/list',{});
         check(tools.length===BRIDGE_TOOLS.length && BRIDGE_TOOLS.every(t=>tools.some(item=>item.name===t.name)));
+        check(CATALOG.filter(t=>t.sessionOnly).every(t=>!tools.some(item=>item.name===t.name)));
         const status=await read('tt_status');
         const mode=status.bridgeMode;
         check(status.version===VERSION && MODES.includes(mode) && status.rememberedMode===mode);
@@ -51,10 +52,14 @@ async function verify(dir,requireShared) {
         check(plugin.enabled && plugin.entry && plugin.marker && plugin.version===VERSION && !plugin.issues.length);
         const report={version:VERSION,mode,discovered:tools.length,granted:granted.length,builtin:status.director.source==='builtin'};
         if(permits(mode,'debug')) {
-            const {session,connection,restartReady}=await read('tt_workspace');
+            const {session,connection,restartReady,assistantAccess}=await read('tt_workspace');
             check(session.registered===CATALOG.length && !session.failed.length);
             report.registered=session.registered;
             report.restartReady=typeof restartReady==='boolean'?restartReady:null;
+            if(assistantAccess) report.assistantAccess=Object.fromEntries(['storage','summaries','originals','automatic'].map(k=>{
+                check(typeof assistantAccess[k]==='boolean');
+                return [k,assistantAccess[k]];
+            }));
             report.connection=connection?Object.fromEntries(['shared','profileConfigured','connectionStored',
                 'bindingResolved','directorReady','canSelect','nativeSettingsAvailable'].map(k=>{
                 check(typeof connection[k]==='boolean');
@@ -66,6 +71,8 @@ async function verify(dir,requireShared) {
         console.log(JSON.stringify(report));
         step='共用连接（需调试或完整控制档、已配置助手及内置导演）';
         if(requireShared) check(report.builtin && report.connection && Object.values(report.connection).every(Boolean));
+        step='助手跨会话权限与自动摘要（不读取笔记或会话正文）';
+        if(requireMemory) check(report.assistantAccess && Object.values(report.assistantAccess).every(Boolean));
     } finally {
         clearTimeout(timer);
         child.stdin.end();
@@ -77,8 +84,10 @@ try {
     const args=process.argv.slice(2);
     const shared=args.includes('--require-shared');
     if(shared) args.splice(args.indexOf('--require-shared'),1);
+    const memory=args.includes('--require-memory');
+    if(memory) args.splice(args.indexOf('--require-memory'),1);
     check(!args.length || (args.length===2 && args[0]==='--dir'));
-    await verify(args[1]??installed,shared);
+    await verify(args[1]??installed,shared,memory);
 } catch {
     console.error('实机只读验收未通过：'+step+'。请检查 TT、版本、安装目录和现有调试桥权限。');
     process.exitCode=1;

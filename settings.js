@@ -1,47 +1,127 @@
-import {CATALOG,VERSION,toolId} from './catalog.js';
+import {CATALOG,VERSION,toolId,SUMMARY_TOOL,READ_TOOL} from './catalog.js';
 import {BRIDGE_TOOLS, LABELS, MODES, permits} from './bridge/contract.js';
 import {allowed,saveTools} from './profile.js';
 import {connectionPanel} from './connection-panel.js';
-import {div,el,row,spread,hint,flag,btn,text,empty,heading,icon} from './elements.js';
+import {memoryPanel} from './memory-panel.js';
+import {div,el,row,spread,hint,flag,btn,text,empty,icon} from './elements.js';
+
+function section(key,title,symbol,badge,content) {
+    const summary=el('summary','',icon(symbol),el('strong','',title),badge,icon('down'));
+    const node=el('details','panel fold',summary,content);
+    node.dataset.section=key;
+    const preference='ttWorkbench:settings:'+key;
+    let value;
+    try {value=localStorage.getItem(preference);} catch {}
+    node.open=value==null?key==='api':value==='true';
+    node.addEventListener('toggle',()=>{
+        if(!node.isConnected) return;
+        try {localStorage.setItem(preference,String(node.open));} catch {}
+    });
+    return node;
+}
 
 export async function settingsView(services,ui) {
     const {api}=services;
     let profile;
-    try {profile=(await api.agent.sessions.profile.load()).profile;} catch { /* keep the native links available */ }
+    try {profile=(await api.agent.sessions.profile.load()).profile;} catch { /* native panel and bridge remain independent */ }
     const connection=await connectionPanel(services,ui,profile);
-    const header=heading('助手设置','在这里选择共用模型，单独授权工作台工具。');
-    if(!profile) return div('stack',header,connection,empty('助手工具尚不可配置','先在原生助手保存配置，再刷新本页。'));
-    const registered=await services.tools;
+    const apiSection=section('api','API 连接','link',flag('酒馆原生'),connection);
+    const count=flag('未配置');
+    const tools=profile?await toolPanel(services,ui,profile,count):
+        empty('助手工具尚不可配置','先在原生助手保存配置，再刷新本页。');
+    const toolsSection=section('tools','工作台工具','tools',count,tools);
+    const bridge=div('stack'),status=flag('');
+    const bridgeSection=section('bridge','Codex 调试桥','pulse',status,bridge);
+    const node=div('stack settings-page',apiSection,toolsSection,bridgeSection);
+    let key,active=false;
+    function onBridge() {
+        const {bridgeEnabled:enabled,bridgeMode:mode,rememberedMode,receiving,bridgeState={}}=services;
+        const fingerprint=[Boolean(enabled),mode,rememberedMode,Boolean(receiving)].join(':');
+        status.textContent=enabled?'已开启 · '+LABELS[mode]:'已关闭';
+        status.className='flag '+(!enabled?'':mode==='read'?'green':'gold');
+        if(fingerprint!==key) {
+            key=fingerprint;
+            bridge.replaceChildren(bridgeView(services,ui));
+        }
+        const badge=bridge.querySelector('.bridge-state');
+        const state=bridgeState.status;
+        badge.textContent=({off:'关闭',waiting:'等待请求',working:'处理中',success:'已响应',error:'需检查'})[state]||'未连接';
+        badge.className='flag bridge-state '+(state==='error'?'red':enabled?'green':'');
+        if(enabled) bridge.querySelector('.bridge-message').textContent=bridgeState.message??'';
+    }
+    function syncDock() {
+        if(active && node.isConnected && apiSection.open) connection.activate();
+        else connection.release();
+    }
+    apiSection.addEventListener('toggle',syncDock);
+    function activate(focus) {
+        active=true;
+        const target=focus==='api'?apiSection:focus==='bridge'?bridgeSection:['tools','memory'].includes(focus)?toolsSection:null;
+        if(target) target.open=true;
+        syncDock();
+        onBridge();
+        if(focus==='memory') tools.memory?.show();
+        if(target) (focus==='memory' && tools.memory || target).scrollIntoView?.({block:'start'});
+    }
+    onBridge();
+    return Object.assign(node,{activate,onBridge,dispose(){
+        active=false;
+        connection.release();
+        tools.memory?.dispose();
+    }});
+}
+
+async function toolPanel(services,ui,profile,count) {
+    const {api}=services;
+    const registered=await services.tools??[];
     const available=registered.filter(t=>t.ok);
-    const before=allowed(profile);
+    let before=allowed(profile),saving=false;
     const choices=new Set(before);
     const checks=[];
     const save=btn('保存工具选择',async()=>{
         if (save.disabled) return;
-        save.disabled=true;
+        saving=true;
+        update();
         const ids=[...choices];
         const review=ids.some(id=>registered.find(item=>item.id===id)?.confirm);
-        const yes=await ui.modal.ask({
-            title:'更新共享的助手配置？',yes:'确认保存',
-            body:div('stack',hint('所有原生助手会话将共用所选的 '+ids.length+' 个砚台工具。保留原有的模型、指令和其他工具。'),
-                review?hint('查看含名称的目录、切换角色和更改设置仍须在本机逐次确认。'):null,
-                hint('这里的确认仅针对工作台工具，不会改变原生助手的脚本执行、界面操作等其他权限。'))});
         try {
-            if(!yes) return;
+            const yes=await ui.modal.ask({
+                title:'更新共享的助手配置？',yes:'确认保存',
+                body:div('stack',hint('所有原生助手会话将共用所选的 '+ids.length+' 个砚台工具。保留原有的模型、指令和其他工具。'),
+                    ids.includes(toolId(SUMMARY_TOOL))?hint('允许查询其他助手会话的标题和摘要。砚台新对话会带上酒馆概况、固定笔记和近期摘要；已授权插件清单时含已启用的插件名和版本。'):null,
+                    ids.includes(toolId(READ_TOOL))?hint('允许助手按需读取其他助手会话的可见问答原文，结果将交给助手模型，不再逐次确认。'):null,
+                    review?hint('查看含名称的目录、切换角色和更改设置仍须在本机逐次确认。'):null,
+                    hint('不会改变原生助手的脚本执行、界面操作等其他权限。'))});
+            if(!yes || !save.isConnected) return;
+            const revoke=before.includes(toolId(SUMMARY_TOOL)) && !ids.includes(toolId(SUMMARY_TOOL));
             const latest=await saveTools(api,before,ids,registered);
+            before=allowed(latest);
             ui.saved(latest);
-            ui.toast('助手工具已保存');
-            ui.go('settings');
+            if(revoke && services.sessionMemory) {
+                try {await services.sessionMemory.automatic(false);ui.toast('权限已撤销，分段自动摘要已关闭。');}
+                catch {ui.toast('已撤销权限。摘要已被阻止，但开关未确认保存，请在重新授权前核对。',true);}
+            } else ui.toast('助手工具已保存');
+            memory?.refresh();
         } catch {ui.toast('保存结果未确认。请刷新并检查原生助手的工具设置。',true);}
-        finally {save.disabled=false;}
+        finally {saving=false;update();}
     },{cls:'primary'});
     function update() {
-        for(const [node,id] of checks) node.checked=choices.has(id);
-        save.disabled=Boolean(before.length===choices.size && before.every(id=>choices.has(id)));
+        for(const [node,id] of checks) {
+            node.checked=choices.has(id);
+            node.disabled=saving || (!available.some(o=>o.id===id) && !before.includes(id));
+        }
+        const changed=before.length!==choices.size || before.some(id=>!choices.has(id));
+        save.disabled=saving || !changed;
+        read.disabled=saving;
+        count.textContent=changed?'待保存 · '+choices.size+' 项':'已授权 '+before.length+' 项';
     }
     const read=btn('选用只读工具',()=>{
-        choices.clear();
-        for(const item of available) if(!item.write) choices.add(item.id);
+        // Read-only is not consent to share other conversations.
+        for(const item of available) {
+            if(item.sessionOnly) continue;
+            if(item.write) choices.delete(item.id);
+            else choices.add(item.id);
+        }
         update();
     });
     const groups=new Map();
@@ -49,27 +129,30 @@ export async function settingsView(services,ui) {
         const id=toolId(t.name);
         const check=el('input');
         check.type='checkbox';
-        check.disabled=!available.some(o=>o.id===id) && !choices.has(id);
         check.onchange=()=>{if(check.checked)choices.add(id);else choices.delete(id);update();};
         checks.push([check,id]);
         const group=t.section??'诊断与插件';
         if(!groups.has(group)) groups.set(group,[]);
         groups.get(group).push(el('label','tool-option',check,div('',row(el('strong','',t.title),
-            check.disabled?flag('未注册','red'):t.write?flag('逐次确认','gold'):t.confirm?flag('预览确认','gold'):null),
-            hint(t.description))));
+            !available.some(o=>o.id===id)?flag('未注册','red'):t.sessionOnly?flag('授权后直读','gold'):
+            t.write?flag('逐次确认','gold'):t.confirm?flag('预览确认','gold'):null),hint(t.description))));
     }
     update();
-    return div('stack',header,connection,div('panel stack',
-        spread(el('h3','','工作台工具'),flag(available.length+' / '+CATALOG.length+' 可用')),
-        hint('在助手里直接说需求，例如“看看我收藏了哪些角色”或“把字号调到 110%，减少动画”。只读工具不改设置，目录名称仍需预览确认。'),
-        ...Array.from(groups,([title,items])=>div('stack',el('h4','',title),div('tool-grid',...items))),
-        spread(read,save)));
+    const permissions=div('tool-grid',...groups.get('跨会话记忆'));
+    groups.delete('跨会话记忆');
+    const memory=memoryPanel(services,ui,permissions);
+    const actions=spread(read,save);
+    actions.classList.add('tool-actions');
+    const panel=div('stack',hint(available.length+' / '+CATALOG.length+' 个工具可用。只读快捷选择不会更改跨会话授权。'),
+        memory,...Array.from(groups,([title,items])=>div('stack',el('h4','',title),div('tool-grid',...items))),actions);
+    panel.memory=memory;
+    return panel;
 }
+
 export function bridgeView(services,ui) {
     const enabled=services.bridgeEnabled;
     const mode=services.bridgeMode;
-    const remembered=services.rememberedMode;
-    const {status,message}=services.bridgeState;
+    const remembered=services.rememberedMode??'read';
     const details={
         read:'查看插件、事件、异常分类、请求耗时与摘要数量，不看正文。',
         debug:'另可查资源数量和显示开关、调插件、看日志片段及测试模型。',
@@ -107,16 +190,16 @@ export function bridgeView(services,ui) {
     const capabilities=tools.map(t=>div('capability',div('stack-tight',el('strong','',t.title),text(t.name,'mono muted')),
         t.confirm?flag('逐次确认','gold'):icon('check')));
     return div('stack',
-        heading('Codex 调试桥','本机直连，不经过内置助手。开关和权限档位自动保存，重开 TT 后沿用。'),
-        div('panel stack',spread(row(div('round-icon',icon('link')),
+        hint('本机直连，不经过内置助手。重开 TT 后沿用开关和权限，不开放助手跨会话工具。'),
+        div('stack',spread(row(div('round-icon',icon('link')),
             div('stack-tight',el('h3','',enabled?'已开启 · '+LABELS[mode]:'本机调试桥已关闭'),
-                hint(enabled?message:'重启后仍关闭。下次手动开启时使用「'+LABELS[remembered]+'」。'))),
-            flag(({off:'关闭',waiting:'等待请求',working:'处理中',success:'已响应',error:'需检查'})[status]||'未连接',status==='error'?'red':enabled?'green':'')),
+                el('p','hint bridge-message',enabled?'':'重启后仍关闭。下次手动开启时使用「'+LABELS[remembered]+'」。'))),
+            flag('','bridge-state')),
             div('bridge-choices',...choices),spread(hint(enabled?'切回只读会撤销额外权限并记住选择。已提交的操作不会回滚。':'开启后可更改权限档位。'),change)),
-        enabled?div('panel stack',spread(el('h3','','当前授权'),flag(tools.length+' 项 · '+LABELS[mode],mode==='read'?'green':'gold')),
+        enabled?el('details','sub-fold',el('summary','','当前授权 · '+tools.length+' 项 · '+LABELS[mode]),
             div('capability-grid',...capabilities),
             hint('工具调用记录见「诊断 → 事件」。脚本只支持诊断指令，不执行任意 JavaScript。')):null,
-        div('panel stack-tight',el('h3','','连接方式'),
+        el('details','sub-fold',el('summary','','连接方式'),
             hint('在这台电脑的 Codex 新会话中说：“用砚台检查 TT 当前状态”。工作台无需一直打开，酒馆需保持运行。'),
             hint('更换设备后需单独注册随附的 MCP 服务。服务名 tt_workbench · v'+VERSION)));
 }

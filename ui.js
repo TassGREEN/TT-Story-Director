@@ -1,7 +1,7 @@
 import {createAssistant} from './assistant.js';
 import {pluginView} from './plugins.js';
 import {reportsView} from './reports.js';
-import {settingsView,bridgeView} from './settings.js';
+import {settingsView} from './settings.js';
 import {createModals} from './modals.js';
 import {createDirectorDock} from './director-dock.js';
 import {VERSION} from './catalog.js';
@@ -43,9 +43,9 @@ export async function mount(services) {
     const bridgeDot=div('status-dot');
     const directorDot=div('status-dot director-dot');
     const buttons=new Map();
-    for (const [name,label,symbol] of [['chat','助手','chat'],['director','故事导演','director'],['plugins','插件','grid'],['diagnostics','诊断','pulse'],['bridge','调试桥','link']]) {
+    for (const [name,label,symbol] of [['chat','助手','chat'],['director','故事导演','director'],['plugins','插件','grid'],['diagnostics','诊断','pulse'],['settings','设置','tools']]) {
         const b=btn(label,()=>go(name),{symbol});
-        if (name==='bridge') b.append(bridgeDot);
+        if (name==='settings') b.append(bridgeDot);
         if (name==='director') b.replaceChildren(icon(symbol),el('span','',text('故事','director-prefix'),'导演'),directorDot);
         nav.append(b);
         buttons.set(name,b);
@@ -57,6 +57,7 @@ export async function mount(services) {
     try{frame.classList.toggle('docked',localStorage.getItem('ttWorkbench:dock')==='true');}catch{}
     shade.onclick=()=>frame.classList.remove('rail-open');
     frame.onkeydown=e=>{
+        if(e.target.closest?.('#rm_api_block')) return; // Native controls own their shortcuts.
         e.stopPropagation();
         if(e.key==='Escape'){
             e.preventDefault();
@@ -64,7 +65,7 @@ export async function mount(services) {
             else hide();
         }
     };
-    frame.onkeyup=e=>e.stopPropagation();
+    frame.onkeyup=e=>{if(!e.target.closest?.('#rm_api_block')) e.stopPropagation();};
     root.append(frame,mini);
     function toast(value,bad=false) {
         notice.hidden=false;
@@ -82,21 +83,24 @@ export async function mount(services) {
         mini.hidden=!frame.hidden || !count;
         mini.title=count+' 个原生助手任务进行中';
     }
-    const ui={toast,copy,modal,go,onRun,hide,selectReport:name=>report=name,
+    const ui={toast,copy,modal,go,onRun,hide,selectReport:name=>report=name,currentSession:()=>assistant.control.state.id,
         prefill:value=>assistant.prefill(value),saved:profile=>assistant.saved(profile)};
     assistant=createAssistant(services,ui);
-    const director=createDirectorDock({host,services,hide,reopen:()=>open('director'),manage:()=>go('settings'),onBusy:busy=>{
+    const director=createDirectorDock({host,services,hide,reopen:()=>open('director'),manage:()=>go('settings','api'),onBusy:busy=>{
         directorDot.classList.toggle('on',busy);
         buttons.get('director').title=busy?'故事导演正在运行 · 进入查看或暂停':'故事导演';
     }});
     const brand=div('brand',div('brand-icon',icon('feather')),el('strong','','砚台'),text('TT 工作台','muted'));
-    const tools=btn('助手设置',()=>go('settings'),{symbol:'tools',cls:'settings'});
-    buttons.set('settings',tools);
-    rail.append(brand,assistant.sidebar,div('rail-foot',tools,text('v'+VERSION,'stamp')));
+    rail.append(brand,assistant.sidebar,div('rail-foot',text('砚台 · v'+VERSION,'stamp')));
     for (const [key,b] of buttons) b.setAttribute('aria-pressed',String(page===key));
-    async function go(next) {
+    async function go(next,focus) {
         const token=++generation;
         frame.classList.remove('rail-open');
+        if(next==='settings' && page===next && view && focus!=='reload') {
+            view.activate(focus);
+            return;
+        }
+        view?.dispose?.();
         if (next!=='director') director.leave();
         page=next;
         for (const [key,b] of buttons) b.setAttribute('aria-pressed',String(page===key));
@@ -123,14 +127,24 @@ export async function mount(services) {
             let node;
             if(next==='settings') node=await settingsView(services,ui);
             else if(next==='plugins') node=await pluginView(services,ui);
-            else if(next==='bridge') node=bridgeView(services,ui);
             else {
                 view=reportsView(services,ui,report);
                 node=view.node;
             }
-            if(token===generation) box.replaceChildren(node);
+            if(token!==generation || frame.hidden) {
+                node?.dispose?.();
+                return;
+            }
+            box.replaceChildren(node);
+            if(next==='settings') {
+                view=node;
+                view.activate(focus);
+            }
         } catch(e) {
-            if(token===generation) box.replaceChildren(empty('页面未能载入',next==='settings'?'请检查原生 A 抽屉配置后刷新。':appError(e)));
+            if(token===generation) {
+                view?.dispose?.();
+                box.replaceChildren(empty('页面未能载入',next==='settings'?'请检查原生 A 抽屉配置后刷新。':appError(e)));
+            }
         }
     }
     async function refresh() {
@@ -138,17 +152,20 @@ export async function mount(services) {
         reload.disabled=true;
         try {
             if(page==='chat') await assistant.refresh();
-            else await go(page);
+            else await go(page,page==='settings'?'reload':undefined);
         } finally {reload.disabled=false;}
     }
     function onBridge() {
         bridgeDot.classList.toggle('on',services.bridgeEnabled);
         bridgeDot.classList.toggle('elevated',['full','debug'].includes(services.bridgeMode));
         bridgeDot.title=services.bridgeState.message;
-        if(page==='bridge' && !frame.hidden) void go('bridge');
+        if(page==='settings' && !frame.hidden) view?.onBridge?.();
     }
     onBridge();
     function hide() {
+        generation++;
+        view?.dispose?.();
+        view=null;
         frame.hidden=true;
         director.leave();
         onRun(assistant.control.state);
@@ -159,8 +176,10 @@ export async function mount(services) {
         await go(next);
         if(page!=='director') await assistant.refresh();
     }
-    return {open,hide,approve:modal.approve,onBridge,
-        get pending(){return assistant.pending || Boolean(root.querySelector('dialog[open]'));},
-        onEvent:()=>view?.onEvent(),
-        dispose(){modal.close();clearTimeout(toastTimer);director.dispose();assistant.dispose();host.remove();}};
+    return {open,hide,toast,approve:modal.approve,onBridge,
+        get pending(){return assistant.pending || Boolean(services.notesDraft || root.querySelector('dialog[open]') ||
+            (page==='settings' && !frame.hidden && (view?.querySelector('.tool-actions .primary:enabled') ||
+                document.activeElement?.closest?.('#rm_api_block'))));},
+        onEvent:()=>view?.onEvent?.(),
+        dispose(){generation++;view?.dispose?.();modal.close();clearTimeout(toastTimer);director.dispose();assistant.dispose();host.remove();}};
 }

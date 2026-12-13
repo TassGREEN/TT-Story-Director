@@ -5,8 +5,8 @@ export const LABELS={read:'只读',debug:'调试',full:'完整控制'};
 export const permits=(mode,required)=>MODES.includes(required) && MODES.indexOf(mode)>=MODES.indexOf(required);
 export const LIMIT_MS=55000;
 export const errors={
-    debug:'需要在 TT「砚台 → 调试桥」切换到调试或完整控制模式。不会自动提权。',
-    full:'需要在 TT「砚台 → 调试桥」切换到完整控制模式。不会自动提权。',
+    debug:'需要在 TT「砚台 → 设置 → 调试桥」切换到调试或完整控制模式。不会自动提权。',
+    full:'需要在 TT「砚台 → 设置 → 调试桥」切换到完整控制模式。不会自动提权。',
     denied:'操作已拒绝、取消或等待确认超时，未执行。请勿自动重试。',
     busy:'已有操作等待确认，或主聊天、导演、调试任务正在运行。请检查 tt_status，勿重复提交。',
     stale:'确认期间目标、设置或连接已变化，已取消。请先重新检查。',
@@ -40,7 +40,7 @@ const tool=(name,title,description,mode,properties,required=[],write=false,confi
 // Keep discovery stable across mode changes. Actual authority belongs to the
 // receiving TT window, never to an MCP parameter, tool hint or disk ticket.
 export const BRIDGE_TOOLS=[
-    ...CATALOG.map(t=>({...t,mode:t.mode??(t.write?'debug':'read'),confirm:t.confirm??t.write})),
+    ...CATALOG.filter(t=>!t.sessionOnly).map(t=>({...t,mode:t.mode??(t.write?'debug':'read'),confirm:t.confirm??t.write})),
     tool('tt_plugin_settings','查看可调配置','列出支持调试的插件字段、允许值和现有标量值。省略 id 查看全部；不返回密钥、文本或整份配置。',
         'debug',{id:ext}),
     tool('tt_set_plugin_setting','修改插件配置','按 tt_plugin_settings 返回的字段和类型改一个已有值。保存后建议重开 TT，不自动刷新或重试。',

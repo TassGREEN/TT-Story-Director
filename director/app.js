@@ -49,11 +49,11 @@ export function boot(host) {
         try {view=await host.connections.view();} catch { /* host not ready */ }
         if(seq!==connectionSeq) return;
         el.modelHint.textContent=view?.ready?view.label:'请检查助手连接';
-        el.connectionInfo.textContent=view?.issue || view?.label || '请在助手设置中检查 API 连接。';
+        el.connectionInfo.textContent=view?.issue || view?.label || '请在「设置 → API 连接」中检查。';
         el.modelHint.title='管理 API 连接 · '+el.connectionInfo.textContent;
     }
     async function prepareRequest(current=job) {
-        if(!host.connections) throw Error('请在助手设置中检查 API 连接。');
+        if(!host.connections) throw Error('请在「设置 → API 连接」中检查。');
         current.checkConnection=true;
         current.request=await host.connections.begin(current.aborter.signal);
     }
